@@ -394,6 +394,7 @@ def build_job(tool, form, job_id):
             flag("classic", "--classic")
             opt("takes", "--takes", int, 1, 4)
             flag("no_ambience", "--no-ambience")
+            flag("no_camera_lora", "--no-camera-lora")
             title = f"Render {'draft' if form.get('draft') else 'full'}: {name}"
         elif step == "join":   # shots mode: re-cut the rendered takes after timeline edits
             args += ["join", name]

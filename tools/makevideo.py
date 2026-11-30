@@ -25,6 +25,7 @@ sys.path.insert(0, TOOLS)
 import lemon  # noqa: E402
 
 MODELS = os.environ.get("LTX_MODELS", os.path.join(ROOT, "models", "ltx2"))
+LORA_DIR = os.environ.get("LTX_LORAS", os.path.join(MODELS, "loras"))
 FILES = {
     "diffusion": "ltx-2.3-22b-distilled-1.1-Q4_K_M.gguf",
     "connectors": "ltx-2.3-22b-distilled_embeddings_connectors.safetensors",
@@ -174,9 +175,14 @@ def frames_for(seconds, fps):
 
 
 def render(prompt, raw, W, H, frames, fps=24, steps=8, seed=42, image=None, end_image=None,
-           audio=True, negative=NEGATIVE):
-    """Run sd-cli once; writes `raw` (VP8 + PCM .webm) and returns seconds taken."""
+           audio=True, negative=NEGATIVE, loras=None):
+    """Run sd-cli once; writes `raw` (VP8 + PCM .webm) and returns seconds taken.
+    loras: [(name, weight)] from LORA_DIR (name = file name without .safetensors)."""
     check_models()
+    for n, w in loras or []:
+        if not os.path.exists(os.path.join(LORA_DIR, f"{n}.safetensors")):
+            raise RuntimeError(f"LoRA {n} not found in {LORA_DIR}")
+        prompt += f" <lora:{n}:{w:g}>"
     f = lambda k: os.path.join(MODELS, FILES[k])
     cmd = [find_sd_cli(), "-M", "vid_gen",
            "--diffusion-model", f("diffusion"), "--llm", f("llm"),
@@ -187,6 +193,8 @@ def render(prompt, raw, W, H, frames, fps=24, steps=8, seed=42, image=None, end_
            "--seed", str(seed), "--diffusion-fa", "--vae-tiling", "-o", raw]
     if audio:
         cmd += ["--audio-vae", f("audio_vae")]
+    if loras:
+        cmd += ["--lora-model-dir", LORA_DIR]
     if image:
         cmd += ["--init-img", image]
     if end_image:
@@ -214,6 +222,8 @@ def main():
                                    "shape at about the same pixel count)")
     ap.add_argument("--steps", type=int, default=8, help="sampling steps (distilled model: 8)")
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--lora", action="append", default=[], metavar="NAME[:WEIGHT]",
+                    help="apply a LoRA from models/ltx2/loras (repeatable), e.g. camera-controls:0.6")
     ap.add_argument("--negative", default=NEGATIVE)
     ap.add_argument("--refs", help="folder of character images (knight.png, ...) for <knight>-style "
                     "placeholders in the prompt: Flux draws the start frame with those characters")
@@ -249,7 +259,8 @@ def main():
     print(f"== video: {W}x{H}, {frames} frames ({frames / a.fps:.1f} s at {a.fps} fps), "
           f"{a.steps} steps, {'no audio' if a.no_audio else 'with audio'}")
     secs = render(plain, raw, W, H, frames, fps=a.fps, steps=a.steps, seed=a.seed,
-                  image=a.image, end_image=a.end_image, audio=not a.no_audio, negative=a.negative)
+                  image=a.image, end_image=a.end_image, audio=not a.no_audio, negative=a.negative,
+                  loras=[(l.split(":")[0], float(l.split(":")[1]) if ":" in l else 1.0) for l in a.lora])
     print(f"  rendered in {secs / 60:.1f} min")
 
     has_audio = "audio" in subprocess.run(

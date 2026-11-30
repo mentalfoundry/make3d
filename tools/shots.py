@@ -496,6 +496,47 @@ def _sub_names(text, cast, who=None):
     return text
 
 
+# Camera moves: LTX on its own mostly ignores "pan right" and keeps the camera locked. A
+# camera-control LoRA for LTX-2.3 (community, non-commercial licence; see README) makes these
+# trigger phrases work. It's used when its file is in models/ltx2/loras and the shot's camera
+# direction maps to one of them; unknown moves (track, crane, handheld) go in as plain text.
+CAMERA_LORA = "camera-controls"
+CAMERA_LORA_WEIGHT = 0.6
+CAMERA_MOVES = [   # (pattern on the shot's camera text, trigger phrase); {subject} is filled in
+    (r"\bpan\w*\b.*\bleft\b|\bleft\b.*\bpan", "the camera pans to the left"),
+    (r"\bpan\w*\b.*\bright\b|\bright\b.*\bpan", "the camera pans to the right"),
+    (r"\btilt\w*\b.*\bup\b", "the camera tilts up"),
+    (r"\btilt\w*\b.*\bdown\b", "the camera tilts down"),
+    (r"\b(push\w*|zoom\w*|dolly\w*|move\w*) in\b", "the camera zooms in on {subject}"),
+    (r"\b(pull\w* (back|out)|zoom\w* out|dolly\w* out)\b", "the camera zooms out"),
+]
+
+
+def camera_move(sb, k):
+    """The camera LoRA's trigger phrase for shot k, or None (static, or a move it doesn't know)."""
+    s = sb["keyframes"][k]
+    cam = (s.get("camera") or "").lower()
+    for pat, phrase in CAMERA_MOVES:
+        if re.search(pat, cam):
+            who = s.get("who") or []
+            c = slug_names(sb).get(who[0]) if len(who) == 1 else None
+            if s["size"] == "insert" or not c:
+                subject = "the subject"
+            else:
+                subject = f"the face of {c['tag']}" if s["size"] in ("close-up", "reaction", "medium") else c["tag"]
+            return phrase.format(subject=subject)
+    return None
+
+
+def camera_loras(sb, k):
+    """[(LoRA, weight)] for shot k's render."""
+    if sb.get("camera_lora") is False or not camera_move(sb, k):
+        return []
+    if not os.path.exists(os.path.join(makevideo.LORA_DIR, CAMERA_LORA + ".safetensors")):
+        return []
+    return [(CAMERA_LORA, float(sb.get("camera_lora_weight") or CAMERA_LORA_WEIGHT))]
+
+
 def video_prompt(sb, k):
     """LTX prompt for shot k: main action first, then who, camera, sound; in order, present
     tense, under ~200 words, describing movement rather than what the frame already shows."""
@@ -512,7 +553,9 @@ def video_prompt(sb, k):
                      + (" The other person listens silently." if len(who) > 1 else ""))
     cam = s.get("camera", "static").lower()
     size = SIZE_WORDS[s["size"]].lower()
+    move = camera_move(sb, k) if camera_loras(sb, k) else None
     parts.append(f"{size[0].upper() + size[1:]}, the camera holds still." if cam in ("static", "locked off", "none")
+                 else f"{size[0].upper() + size[1:]}, {move}{', slowly' if 'slow' in cam else ''}, smooth and steady." if move
                  else f"{size[0].upper() + size[1:]}, camera movement: {s['camera']}, smooth and steady.")
     snd = [x.strip().rstrip(".") for x in (_sub_names(s.get("sound") or "", cast, who), sb.get("ambience")) if x and x.strip()]
     if snd:
@@ -611,6 +654,8 @@ def render(name, story_dir, frame_path, load, save, a, log):
     """Render every shot from its own first frame (takes ranked by the vision model), then
     join the chosen takes (see join)."""
     sb = load(name)
+    if getattr(a, "no_camera_lora", False):
+        sb["camera_lora"] = False   # this render only
     shots = sb["keyframes"]
     n = len(shots)
     for i in range(n):
@@ -632,7 +677,9 @@ def render(name, story_dir, frame_path, load, save, a, log):
     t0 = time.time()
     picks = {}
     for k, s in enumerate(shots):
+        loras = camera_loras(sb, k)
         prompt = video_prompt(sb, k)
+        keyed = prompt + "".join(f"<lora:{n}:{w:g}>" for n, w in loras)   # a LoRA change re-renders
         frames = makevideo.frames_for(LEAD + s["seconds"] + TAIL, fps)
         label = f"  shot {k} ({s['size']}, {s['seconds']:g}s)"
         valid, fresh = [], False
@@ -643,9 +690,9 @@ def render(name, story_dir, frame_path, load, save, a, log):
             seed = base + 100 * k + t + reseed.get(str(k), 0)
             clip = os.path.join(seg_dir, f"shot-{k:02d}-t{t}.webm")
             stamp = clip + ".key"
-            key = f"v2|{_take_key(prompt, W, H, 0, seed, frame_path(k))}|{frames}"
+            key = f"v2|{_take_key(keyed, W, H, 0, seed, frame_path(k))}|{frames}"
             need = round(s["seconds"] * fps) + 1   # frames used at the cut (the lead-in is optional)
-            if os.path.exists(clip) and _take_ok(stamp, prompt, W, H, need, seed, frame_path(k)):
+            if os.path.exists(clip) and _take_ok(stamp, keyed, W, H, need, seed, frame_path(k)):
                 valid.append(t)
                 continue
             if t >= want:   # an old extra take that's now stale: drop it
@@ -655,7 +702,7 @@ def render(name, story_dir, frame_path, load, save, a, log):
                 continue
             print(f"{label} take {t + 1}/{want}: rendering...", end="", flush=True)
             raw = os.path.join(seg_dir, f"shot-{k:02d}-t{t}-raw.webm")
-            secs = makevideo.render(prompt, raw, W, H, frames, fps=fps, seed=seed, image=frame_path(k))
+            secs = makevideo.render(prompt, raw, W, H, frames, fps=fps, seed=seed, image=frame_path(k), loras=loras)
             # browsers can't play the PCM audio sd-cli writes: keep VP8, make Opus
             ok = subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", raw,
                                  "-c:v", "copy", "-c:a", "libopus", "-b:a", "160k", clip]).returncode == 0

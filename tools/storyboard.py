@@ -598,6 +598,8 @@ def main():
     p.add_argument("--takes", type=int, help="shots mode: takes per shot, the vision model keeps the best "
                                              "(default: 1 for --draft, 2 for full)")
     p.add_argument("--no-ambience", action="store_true", help="shots mode: no background ambience track")
+    p.add_argument("--no-camera-lora", action="store_true",
+                   help="shots mode: don't use the camera-move LoRA (models/ltx2/loras/camera-controls.safetensors)")
     p.add_argument("--ambience-db", type=float, default=18,
                    help="shots mode: how far below the shots' own sound the ambience sits (dB, default 18)")
     p.add_argument("--classic", action="store_true",

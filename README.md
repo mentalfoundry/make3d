@@ -278,6 +278,26 @@ in about 15 s without rendering:
 - The sound settings of the last render (ambience, music) are kept in `"mix"` and reused.
 - `shots-<draft|full>/edit.json` records the cut points used, with each take's motion and sound.
 
+**Camera moves (LoRA).** On its own LTX mostly ignores "pan right" and keeps the camera
+locked. A camera-control LoRA for LTX-2.3 makes pans, tilts and zooms happen; shots mode uses
+it automatically when the file is there and a shot's camera says pan/tilt left/right/up/down,
+push in/zoom in or pull back/zoom out. Download it yourself (licence: **non-commercial,
+experimental and educational use only**, see the
+[model page](https://huggingface.co/elismasilva/LTX-2.3-LoRa-Camera-Controls)):
+
+```sh
+mkdir -p models/ltx2/loras
+curl -L -o models/ltx2/loras/camera-controls.safetensors \
+  https://huggingface.co/elismasilva/LTX-2.3-LoRa-Camera-Controls/resolve/main/ltx-2.3-lora-camera-controls.safetensors
+```
+
+Tested on "The GPU Handover": without it, "the camera pans to the right" gave a locked-off
+shot; with it the camera pans, at no extra render time. But it pans across the scene rather
+than following a person, who then stays put and leaves the frame, even at the default
+strength 0.6 (`"camera_lora_weight"` in storyboard.json). Push-ins work without it too; with
+it they stay centred. `--no-camera-lora` (or *No camera LoRA* in the portal) renders without
+it. `makevideo --lora NAME[:WEIGHT]` applies any LTX-2.3 LoRA from `models/ltx2/loras`.
+
 Output in `out/story/<name>/`: `key-NN.png` (first frames), `storyboard.png`,
 `<name>-animatic.webm`, `shots-draft/` and `shots-full/` (every take), and
 `<name>-draft.webm`/`-full.webm` (+ `.ogv`, `.mp4`).

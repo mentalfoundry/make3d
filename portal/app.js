@@ -633,6 +633,7 @@ const SHOT_RENDER_FIELDS = [
   F.text("only", "Re-render shots", { ph: "e.g. 2,5", help: "New takes with a new seed" }),
   F.text("music", "Music bed", { ph: "tense synth pulse", help: "Optional, ACE-Step" }),
   F.check("no_ambience", "No ambience track", { help: "Leave out the background sound under the whole scene" }),
+  F.check("no_camera_lora", "No camera LoRA", { help: "Pans, tilts and zooms as plain text (the LoRA makes them happen, but a pan doesn't follow a moving person)" }),
 ];
 const renderFields = sb => sb?.kind === "shots" ? SHOT_RENDER_FIELDS : RENDER_FIELDS;
 function renderFormHtml(sb) {
