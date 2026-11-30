@@ -27,6 +27,7 @@ import fluxcli  # noqa: E402
 import lemon  # noqa: E402
 
 ROOT = os.path.dirname(TOOLS)
+TOTAL_CUS = 40   # Strix Halo (Radeon 8060S)
 TRAIN = os.path.expanduser(os.environ.get("LORA_TRAIN", "~/apps/lora-train"))
 STEPS = 1250
 
@@ -214,7 +215,16 @@ def cmd_train(a, d, sb, c):
             print(f"  couldn't unload: {e}")
     print(f"== training {name}: {a.steps} steps (about 9 s a step on Strix Halo)")
     env = dict(os.environ, HF_HOME=os.path.join(TRAIN, "hf"))
-    p = subprocess.Popen([py, "-u", "run.py", cfg], cwd=tk, env=env, stdout=subprocess.PIPE,
+    # leave the desktop some of the GPU: the compositor shares it with training, and a GPU
+    # saturated for minutes made amdgpu reset its rings (screen corruption until reboot).
+    # HSA_CU_MASK keeps training off the last few compute units (about 3% slower with 8
+    # reserved); the memory cap leaves room for the desktop's buffers in the shared pool
+    if a.reserve_cus > 0:
+        env.setdefault("HSA_CU_MASK", f"0:0-{TOTAL_CUS - a.reserve_cus - 1}")
+    print(f"  GPU: compute units {env.get('HSA_CU_MASK', 'all')}, memory cap {a.gpu_mem:.0%}")
+    launch = ("import runpy, sys, torch; torch.cuda.set_per_process_memory_fraction(%r); "
+              "sys.argv = ['run.py', %r]; runpy.run_path('run.py', run_name='__main__')" % (a.gpu_mem, cfg))
+    p = subprocess.Popen([py, "-u", "-c", launch], cwd=tk, env=env, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, text=True, bufsize=1)
     last = -1
     log = open(os.path.join(TRAIN, f"train-{c['name']}.log"), "w")
@@ -266,6 +276,10 @@ def main():
     ap.add_argument("--weight", type=float, default=1.1,
                     help="strength when drawing (default 1.1; the LoRA is trained on the base model and the "
                          "distilled one draws, so 1.0 is a little weak; 1.4 looks airbrushed)")
+    ap.add_argument("--reserve-cus", type=int, default=8,
+                    help="train: GPU compute units kept free for the desktop, of 40 (default 8; 0 = none)")
+    ap.add_argument("--gpu-mem", type=float, default=0.8,
+                    help="train: share of GPU memory training may use (default 0.8)")
     ap.add_argument("--checkpoint", type=int, help="install: an earlier save, e.g. 1000")
     a = ap.parse_args()
     d, sb = story(a.story)

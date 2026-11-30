@@ -313,6 +313,10 @@ storyboard frames gpu-handover --only 1,8,12,14   # redraw that person's shots
 - `train` trains on FLUX.2 Klein **base** 4B with ai-toolkit (rank 16, 1250 steps).
   It unloads Lemonade's models first; training uses ~22 GB of GPU memory and most of the RAM.
   Measured: about 9 s a step, **3 h 10 min** for 1250 steps.
+  It leaves the desktop part of the GPU: 8 of the 40 compute units are kept free
+  (`HSA_CU_MASK`, about 3% slower) and memory is capped at 80%. With the whole GPU the
+  compositor could starve for long enough that amdgpu reset its rings and the screen
+  rendered badly until a reboot. Tune with `--reserve-cus N` and `--gpu-mem 0.8`.
 - `install` copies it to `models/flux2/loras/<name>.safetensors` and sets `lora`, `trigger`
   and `lora_weight` on the cast entry. Shots with that person are then drawn by sd-cli on
   Lemonade's own Flux files with the LoRA (`tools/fluxcli.py`); everything else stays on Lemonade.
