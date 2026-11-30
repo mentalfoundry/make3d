@@ -25,6 +25,7 @@ Examples:
   storyboard render gpu --draft                       # one take per shot, low res
   storyboard render gpu --takes 3                     # full quality, best of three per shot
   storyboard pick gpu 4 2                             # use take 2 of shot 4 instead
+  storyboard join gpu --draft                         # re-cut the takes after timeline edits (no render)
   storyboard new knight-dragon "a knight fights a dragon on a cliff at sunset" --seconds 30
   storyboard new duel "a <knight> fights a <dragon> in a ruined castle" --refs ~/chars
   storyboard frames duel --only 2 --note "camera lower, the dragon on the right"
@@ -410,6 +411,15 @@ def cmd_pick(a):
     print(f"shot {a.shot}: using take {a.take}. Run: storyboard render {a.name}{' --draft' if a.draft else ''} (only re-joins)")
 
 
+def cmd_join(a):
+    """Re-join the rendered takes after editing cut points, dissolves or sound overlaps."""
+    sb = load(a.name)
+    if not is_shots(sb):
+        sys.exit("join is for shots mode; render a continuous storyboard with: storyboard render")
+    shots.join(a.name, sb, story_dir(a.name), lambda k: frame_path(a.name, k), a.draft, log,
+               fps=a.fps, around=a.around)
+
+
 def cmd_frames(a):
     sb = load(a.name)
     only = {int(v) for v in a.only.split(",")} if a.only else None
@@ -600,8 +610,15 @@ def main():
     p.add_argument("shot", type=int)
     p.add_argument("take", type=int, help="take number, from 1")
     p.add_argument("--draft", action="store_true", help="pick among the draft takes")
+    p = sub.add_parser("join", help="shots mode: re-join the rendered takes (after editing cut points, "
+                                    "dissolves or sound overlaps); never renders, takes seconds")
+    p.add_argument("name")
+    p.add_argument("--draft", action="store_true", help="join the draft takes")
+    p.add_argument("--fps", type=int, default=24)
+    p.add_argument("--around", type=int, metavar="SHOT",
+                   help="only write a short preview of the cut into this shot (preview/cut-NN-draft.webm)")
     a = ap.parse_args()
-    {"new": cmd_new, "frames": cmd_frames, "render": cmd_render, "pick": cmd_pick}[a.cmd](a)
+    {"new": cmd_new, "frames": cmd_frames, "render": cmd_render, "pick": cmd_pick, "join": cmd_join}[a.cmd](a)
 
 
 if __name__ == "__main__":

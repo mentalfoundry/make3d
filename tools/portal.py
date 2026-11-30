@@ -395,6 +395,10 @@ def build_job(tool, form, job_id):
             opt("takes", "--takes", int, 1, 4)
             flag("no_ambience", "--no-ambience")
             title = f"Render {'draft' if form.get('draft') else 'full'}: {name}"
+        elif step == "join":   # shots mode: re-cut the rendered takes after timeline edits
+            args += ["join", name]
+            flag("draft", "--draft")
+            title = f"Re-join {'draft' if form.get('draft') else 'full'}: {name}"
         else:
             raise BadRequest("unknown storyboard step")
         return "storyboard", args, title, f"story/{name}"
@@ -700,7 +704,15 @@ def story_info(name):
                 if m and os.path.exists(os.path.join(sd, f + ".key")):
                     takes.setdefault(tag, {}).setdefault(str(int(m.group(1))), []).append(
                         {"take": int(m.group(2)), "mtime": round(os.stat(os.path.join(sd, f)).st_mtime)})
-    return {"name": slug(name), "storyboard": json.load(open(sbp)), "takes": takes,
+    edit = {}   # shots mode: the cut points the last join used, with each take's motion and sound
+    for tag in ("draft", "full"):
+        ep = os.path.join(d, f"shots-{tag}", "edit.json")
+        if os.path.exists(ep):
+            try:
+                edit[tag] = json.load(open(ep))
+            except ValueError:
+                pass
+    return {"name": slug(name), "storyboard": json.load(open(sbp)), "takes": takes, "edit": edit,
             "keyframes": [f for f in files if re.fullmatch(r"key-\d+\.png", f)],
             "plates": [f for f in files if re.fullmatch(r"location-[\w-]+\.png", f)],
             "previous": [int(m.group(1)) for f in files if (m := re.fullmatch(r"key-(\d+)-prev\.png", f))],
@@ -941,6 +953,31 @@ class Handler(http.server.BaseHTTPRequestHandler):
             os.replace(sbp + ".tmp", sbp)
             self.server.jobs.publish({"type": "story", "name": name})
             return self.send(200, {"ok": True})
+        m = re.fullmatch(r"/api/story/([\w-]+)/preview", path)
+        if m:   # shots mode: a few seconds either side of one cut, joined straight away (no queue)
+            name = slug(m.group(1))
+            if not os.path.exists(os.path.join(OUT, "story", name, "storyboard.json")):
+                return self.send(404, {"error": "no such storyboard"})
+            if self.server.jobs.busy(f"story/{name}"):
+                raise BadRequest("a job is working on this storyboard; preview when it has finished")
+            try:
+                shot = int(body.get("shot"))
+            except (TypeError, ValueError):
+                raise BadRequest("shot must be a number") from None
+            tag = "draft" if body.get("draft") else "full"
+            cmd = ["python3", "-I", os.path.join(TOOLS, "storyboard.py"), "join", name, "--around", str(shot)]
+            if tag == "draft":
+                cmd.append("--draft")
+            with _cfg_lock:
+                env = dict(os.environ, **lemonade_env(load_config()))
+            try:
+                r = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True, timeout=180)
+            except subprocess.TimeoutExpired:
+                raise BadRequest("the preview took too long") from None
+            if r.returncode != 0:
+                raise BadRequest((r.stderr.strip() or r.stdout.strip()).splitlines()[-1][:300] if (r.stderr or r.stdout).strip() else "preview failed")
+            rel = f"story/{name}/preview/cut-{shot:02d}-{tag}.webm"
+            return self.send(200, {"file": rel, "mtime": round(os.stat(os.path.join(OUT, rel)).st_mtime)})
         m = re.fullmatch(r"/api/story/([\w-]+)/pick", path)
         if m:   # shots mode: use this take of a shot (the page then re-joins with a render job)
             name = slug(m.group(1))
@@ -985,6 +1022,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     if s.get("anchor") not in (None, "center", "left", "right", "top", "bottom"):
                         raise BadRequest("anchor must be center, left, right, top or bottom")
                     s["push"] = bool(s.get("push"))
+                    try:   # timeline edits, applied at the join
+                        if s.get("head") is not None:
+                            s["head"] = round(min(3.0, max(0.0, float(s["head"]))), 3)
+                        s["dissolve"] = round(min(1.0, max(0.0, float(s.get("dissolve") or 0))), 3)
+                        s["overlap"] = round(min(1.0, max(-1.0, float(s.get("overlap") or 0))), 3)
+                    except (TypeError, ValueError):
+                        raise BadRequest("cut-in, dissolve and sound overlap must be numbers") from None
                     s["t"] = round(t, 2)
                     t += s["seconds"]
             elif len(sb["segments"]) != len(sb["keyframes"]) - 1:

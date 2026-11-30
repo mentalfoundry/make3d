@@ -35,6 +35,8 @@ ANCHORS = {"center": (0.5, 0.5), "left": (0, 0.5), "right": (1, 0.5), "top": (0.
 MIN_SECONDS, MAX_SECONDS = 1.0, 8.0
 WORDS_PER_SECOND = 2.5          # comfortable speech; a line needs words / 2.5 + ~1 s
 TAIL = 0.25                     # rendered past the cut: the last frames are the weakest
+LEAD = 0.5                      # rendered before the cut-in: a take opens on its still first frame
+                                # and takes about half a second to get moving, so that part is dropped
 
 PLAN = """You are a film director and editor. Turn this idea into a shot list for a short film.
 
@@ -600,9 +602,14 @@ def take_files(seg_dir, k):
     return sorted(found)
 
 
+def dims(frame_path, draft):
+    pixels = 512 * 320 if draft else 768 * 512
+    return tuple(int(v) for v in makevideo.size_like(frame_path(0), pixels).split("x"))
+
+
 def render(name, story_dir, frame_path, load, save, a, log):
-    """Render every shot from its own first frame (takes ranked by the vision model) and join
-    the chosen takes with hard cuts over one ambience track."""
+    """Render every shot from its own first frame (takes ranked by the vision model), then
+    join the chosen takes (see join)."""
     sb = load(name)
     shots = sb["keyframes"]
     n = len(shots)
@@ -611,8 +618,7 @@ def render(name, story_dir, frame_path, load, save, a, log):
             raise RuntimeError(f"shot {i} has no first frame yet: storyboard frames {name}")
     fps = a.fps
     tag = "draft" if a.draft else "full"
-    pixels = 512 * 320 if a.draft else 768 * 512
-    W, H = (int(v) for v in makevideo.size_like(frame_path(0), pixels).split("x"))
+    W, H = dims(frame_path, a.draft)
     takes = a.takes or (1 if a.draft else 2)
     seg_dir = os.path.join(story_dir, f"shots-{tag}")
     os.makedirs(seg_dir, exist_ok=True)
@@ -627,7 +633,7 @@ def render(name, story_dir, frame_path, load, save, a, log):
     picks = {}
     for k, s in enumerate(shots):
         prompt = video_prompt(sb, k)
-        frames = makevideo.frames_for(s["seconds"] + TAIL, fps)
+        frames = makevideo.frames_for(LEAD + s["seconds"] + TAIL, fps)
         label = f"  shot {k} ({s['size']}, {s['seconds']:g}s)"
         valid, fresh = [], False
         have = len(take_files(seg_dir, k))
@@ -638,12 +644,12 @@ def render(name, story_dir, frame_path, load, save, a, log):
             clip = os.path.join(seg_dir, f"shot-{k:02d}-t{t}.webm")
             stamp = clip + ".key"
             key = f"v2|{_take_key(prompt, W, H, 0, seed, frame_path(k))}|{frames}"
-            need = round(s["seconds"] * fps) + 1   # frames used at the cut
+            need = round(s["seconds"] * fps) + 1   # frames used at the cut (the lead-in is optional)
             if os.path.exists(clip) and _take_ok(stamp, prompt, W, H, need, seed, frame_path(k)):
                 valid.append(t)
                 continue
             if t >= want:   # an old extra take that's now stale: drop it
-                for p in (clip, stamp, clip + ".score"):
+                for p in (clip, stamp, clip + ".score", clip + ".edit.json"):
                     if os.path.exists(p):
                         os.remove(p)
                 continue
@@ -690,68 +696,326 @@ def render(name, story_dir, frame_path, load, save, a, log):
         else:
             print(f"{label}: ready")
 
-    # Save the picks onto the storyboard as it is now (the page may have edited text meanwhile)
+    # Save the picks and the sound settings onto the storyboard as it is now (the page may
+    # have edited text meanwhile); a later re-join uses the same sound settings
     cur = load(name)
     cur.setdefault("takes", {})[tag] = picks
     cur["reseed"] = reseed
+    cur["mix"] = {"music": a.music or "", "music_db": a.music_db, "ambience": not a.no_ambience,
+                  "ambience_db": a.ambience_db}
     save(name, cur)
+    join(name, cur, story_dir, frame_path, a.draft, log, fps=fps)
+    log(f"done: {total:.0f} s of video, {n} shots, in {(time.time() - t0) / 60:.1f} min")
 
-    log("joining shots with hard cuts")
-    inputs, chains = [], []
+
+# ---------------------------------------------------------------- editing at the join
+
+def analyse(clip, fps):
+    """What the editor needs to know about a take, cached next to it: frame count, motion
+    per frame (mean change from the previous frame, 0-255), mean colour per frame, a sound
+    envelope per frame (0-1) and when the first clear sound starts."""
+    cache = clip + ".edit.json"
+    mt = round(os.stat(clip).st_mtime, 3)
+    if os.path.exists(cache):
+        try:
+            j = json.load(open(cache))
+            if j.get("v") == 1 and j.get("mtime") == mt and j.get("fps") == fps:
+                return j
+        except ValueError:
+            pass
+    w, h = 32, 20
+    px = w * h
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", clip, "-vf", f"fps={fps},scale={w}:{h}:flags=area,format=rgb24",
+                          "-f", "rawvideo", "-"], capture_output=True).stdout
+    nf = len(raw) // (px * 3)
+    if nf < 2:
+        raise RuntimeError(f"couldn't read {os.path.basename(clip)}")
+    motion, colour, prev = [0.0], [], None
+    for f in range(nf):
+        fr = raw[f * px * 3:(f + 1) * px * 3]
+        r, g, b = fr[0::3], fr[1::3], fr[2::3]
+        colour.append([round(sum(r) / px, 1), round(sum(g) / px, 1), round(sum(b) / px, 1)])
+        if prev is not None:
+            motion.append(round(sum(abs(x - y) for x, y in zip(g, prev)) / px, 2))
+        prev = g
+    # sound: 8 kHz mono, RMS per video frame
+    pcm = subprocess.run(["ffmpeg", "-v", "error", "-i", clip, "-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"],
+                         capture_output=True).stdout
+    import array
+    smp = array.array("h")
+    smp.frombytes(pcm[:len(pcm) // 2 * 2])
+    per = 8000 / fps
+    env = []
+    for f in range(nf):
+        seg = smp[int(f * per):int((f + 1) * per)]
+        env.append((sum(x * x for x in seg) / len(seg)) ** 0.5 if len(seg) else 0.0)
+    peak = max(env) if env and max(env) > 0 else 1.0
+    floor = sorted(env)[len(env) // 5] if env else 0.0
+    onset = next((f for f, e in enumerate(env) if e > max(4 * floor, 0.25 * peak) and e > 300), None)
+    j = {"v": 1, "mtime": mt, "fps": fps, "frames": nf, "motion": motion, "colour": colour,
+         "sound": [round(e / peak, 2) for e in env], "onset": onset}
+    json.dump(j, open(cache, "w"))
+    return j
+
+
+def _median(xs):
+    xs = sorted(xs)
+    return xs[len(xs) // 2] if xs else 0.0
+
+
+def spikes(motion):
+    """Frames where the picture jumps: a flash, a sudden cut inside the take, a morph."""
+    out = []
+    for i in range(3, len(motion)):
+        local = _median(motion[max(1, i - 9):i - 1])
+        # sudden: far above the recent level and the frame just before (a swell of real motion
+        # builds over several frames and isn't a jump)
+        if motion[i] > 3 and motion[i] > 4 * max(local, 0.5) and motion[i] > 2.5 * max(motion[i - 1], 0.4):
+            out.append(i)
+    return out
+
+
+def dead_tail(motion, h, n):
+    """First frame of a still stretch that ends the used part of a take after it was moving
+    (e.g. the subject has left the frame): 0 if there isn't one."""
+    used = motion[h + 1:h + n]
+    if len(used) < 8:
+        return 0
+    lively = _median(used)
+    if max(used) < 2.0:
+        return 0   # a calm shot all the way through
+    i = h + n
+    while i - 1 > h and motion[i - 1] < max(0.25 * lively, 0.6):
+        i -= 1
+    return i if h + n - i >= 4 else 0
+
+
+def edit_plan(sb, takes, seg_dir, fps):
+    """Where each shot cuts into and out of its take, and how it joins the next one.
+
+    Per shot (all optional, set on the page's timeline):
+      head      seconds of the take dropped before the cut-in (default: automatic, up to
+                LEAD, stopping just before the first clear sound so a line isn't clipped)
+      dissolve  seconds of cross-dissolve from the previous shot (0 = hard cut)
+      overlap   sound overlap with the previous shot in seconds: + starts this shot's sound
+                early, under the previous picture (J-cut); - lets the previous shot's sound run
+                on over this picture (L-cut)
+    With an automatic head, a jump in the picture near the end of the used part (a flash,
+    a morph) ends the shot just before it; near the start, the cut-in moves past it."""
+    shots = sb["keyframes"]
+    plan = []
     for k, s in enumerate(shots):
-        clip = os.path.join(seg_dir, f"shot-{k:02d}-t{picks[str(k)]['take']}.webm")
-        inputs += ["-i", clip]
-        nf = round(s["seconds"] * fps)
-        d = nf / fps
-        # trim to the shot's length (drops the tail); tiny audio fades stop clicks at the cuts
-        chains.append(f"[{k}:v]trim=end_frame={nf},setpts=PTS-STARTPTS,scale={W}:{H},setsar=1,fps={fps}"
-                      f"{punch_filter(s, W, H, d)}[v{k}];"
-                      f"[{k}:a]atrim=duration={d:.4f},asetpts=PTS-STARTPTS,aresample=48000,"
-                      f"afade=t=in:d=0.02,afade=t=out:st={max(0, d - 0.03):.4f}:d=0.03[a{k}]")
-    total = sum(round(s["seconds"] * fps) for s in shots) / fps
-    graph = ";".join(chains) + ";" + "".join(f"[v{k}][a{k}]" for k in range(n)) + f"concat=n={n}:v=1:a=1[v][a]"
-    amix, extra = ["[a]"], n
-    if sb.get("ambience") and not a.no_ambience:
+        t = (takes.get(str(k)) or {}).get("take")
+        clip = os.path.join(seg_dir, f"shot-{k:02d}-t{t}.webm")
+        if t is None or not os.path.exists(clip):
+            raise RuntimeError(f"shot {k} has no rendered take: render it first")
+        an = analyse(clip, fps)
+        F = an["frames"]
+        n = min(round(s["seconds"] * fps), F)
+        spare = F - n
+        manual = s.get("head") is not None
+        note = ""
+        if manual:
+            h = max(0, min(spare, round(float(s["head"]) * fps)))
+        else:
+            h = min(round(LEAD * fps), spare)
+            if an["onset"] is not None and an["onset"] - 2 < h:
+                h = max(0, an["onset"] - 2)
+                note = "cut-in kept before the first sound"
+            for i in spikes(an["motion"]):
+                if not h < i < h + n:
+                    continue
+                if i >= h + 0.6 * n and i - h >= max(fps * 0.8, 0.6 * n):
+                    n, note = i - h, f"ends {(h + n - i) / fps:.2f} s early, before a jump in the picture"
+                    break
+                if i <= h + 0.4 * n and i + n <= F:
+                    h, note = i, "cut-in moved past a jump in the picture"
+                elif i <= h + 0.4 * n:
+                    note = "jump in the picture near the start"
+                else:
+                    note = "jump in the picture mid-shot"
+            d = dead_tail(an["motion"], h, n)
+            if d and d - h >= max(fps * 0.8, 0.6 * n):
+                note = (note + "; " if note else "") + f"ends {(h + n - d) / fps:.2f} s early: the picture stops moving"
+                n = d - h
+        plan.append({"take": t, "clip": clip, "frames": F, "head": h, "len": n, "auto": not manual, "note": note,
+                     "dissolve": 0 if k == 0 else max(0.0, min(1.0, float(s.get("dissolve") or 0))),
+                     "overlap": 0 if k == 0 else max(-1.0, min(1.0, float(s.get("overlap") or 0))),
+                     "an": an})
+    # dissolves borrow half their length from each side: frames past the out-point of the
+    # previous take and before the cut-in of this one (as many as the takes have)
+    for k, p in enumerate(plan):
+        half = round(p["dissolve"] * fps / 2)
+        p["in_ext"] = min(half, p["head"]) if k else 0
+        if k:
+            q = plan[k - 1]
+            q["out_ext"] = min(half, q["frames"] - q["head"] - q["len"])
+    plan[-1]["out_ext"] = 0
+    pos = 0
+    for k, p in enumerate(plan):
+        p["at"] = pos   # timeline frame of this shot's cut (the middle of a dissolve)
+        pos += p["len"]
+    # sound: J-cut takes frames before the picture's start, L-cut frames after the out-point
+    for k, p in enumerate(plan):
+        j = round(max(p["overlap"], 0) * fps) if k else 0
+        p["pre"] = p["in_ext"] + min(j, p["head"] - p["in_ext"])
+        nxt = plan[k + 1] if k + 1 < len(plan) else None
+        l = round(max(-nxt["overlap"], 0) * fps) if nxt else 0
+        p["post"] = p["out_ext"] + min(l, p["frames"] - p["head"] - p["len"] - p["out_ext"])
+    return plan, pos
+
+
+def grade_gains(plan, strength=0.5):
+    """Light colour matching: pull each shot's white balance and brightness part of the way to
+    the scene's average, so the cuts don't jump in colour. Returns (r, g, b) gains per shot."""
+    means = []
+    for p in plan:
+        cs = p["an"]["colour"][p["head"]:p["head"] + p["len"]] or p["an"]["colour"]
+        means.append([sum(c[i] for c in cs) / len(cs) for i in range(3)])
+    w = [p["len"] for p in plan]
+    ref = [sum(m[i] * x for m, x in zip(means, w)) / sum(w) for i in range(3)]
+    lum = lambda c: 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    out = []
+    for m in means:
+        lm, lr = max(lum(m), 1), max(lum(ref), 1)
+        g = []
+        for i in range(3):
+            wb = ((ref[i] / lr) / max(m[i] / lm, 1e-3)) ** strength
+            g.append(max(0.85, min(1.15, wb * (lr / lm) ** (strength * 0.6))))
+        out.append(g)
+    return out
+
+
+def join(name, sb, story_dir, frame_path, draft, log, fps=24, around=None):
+    """Join the chosen takes: trim each at its cut points, hard cuts or dissolves, each
+    shot's own sound placed with its J/L overlap, one ambience track (and music) under the
+    whole scene, light colour matching, loudness normalised. Never renders, so it takes
+    seconds: the page re-joins after every timeline edit.
+    around=K writes a short preview of the cut into shot K instead of the whole film."""
+    tag = "draft" if draft else "full"
+    seg_dir = os.path.join(story_dir, f"shots-{tag}")
+    W, H = dims(frame_path, draft)
+    shots = sb["keyframes"]
+    mix = sb.get("mix") or {}
+    plan, total_f = edit_plan(sb, (sb.get("takes") or {}).get(tag) or {}, seg_dir, fps)
+    for k, p in enumerate(plan):
+        if p["note"]:
+            print(f"  shot {k}: {p['note']}")
+    gains = grade_gains(plan) if sb.get("grade", True) else None
+    idx = list(range(len(plan)))
+    win = (0, total_f)
+    if around is not None:
+        if not 1 <= around < len(plan):
+            raise RuntimeError(f"there is no cut into shot {around}")
+        idx = [around - 1, around]
+        c = plan[around]["at"]
+        win = (max(plan[around - 1]["at"], c - round(1.5 * fps)), min(c + plan[around]["len"], c + round(1.5 * fps)))
+    base = plan[idx[0]]["at"]   # timeline frame where the first used shot's cut lands
+    inputs, chains = [], []
+    for j, k in enumerate(idx):
+        p, s = plan[k], shots[k]
+        inputs += ["-i", p["clip"]]
+        a0, a1 = p["head"] - (p["in_ext"] if j else 0), p["head"] + p["len"] + (p["out_ext"] if j < len(idx) - 1 else 0)
+        p["seg"] = a1 - a0
+        col = f",colorchannelmixer=rr={gains[k][0]:.4f}:gg={gains[k][1]:.4f}:bb={gains[k][2]:.4f}" if gains else ""
+        chains.append(f"[{j}:v]trim=start_frame={a0}:end_frame={a1},setpts=PTS-STARTPTS,scale={W}:{H},setsar=1,"
+                      f"fps={fps}{col}{punch_filter(s, W, H, p['seg'] / fps)},format=yuv420p,settb=1/{fps}[v{j}]")
+        pre = p["pre"] if j else 0
+        post = p["post"] if j < len(idx) - 1 else 0
+        s0, s1 = (p["head"] - pre) / fps, (p["head"] + p["len"] + post) / fps
+        nxt = plan[k + 1] if j < len(idx) - 1 else None
+        prev = plan[idx[j - 1]] if j else None
+        fin = max(0.02, (prev["post"] + pre) / fps if p["dissolve"] and j else min(pre / fps, 0.12))
+        window = (post + (nxt["pre"] if nxt else 0)) / fps   # the overlap at the next cut
+        fout = max(0.03, window)
+        delay = max(0, round((p["at"] - base - pre) / fps * 1000))
+        chains.append(f"[{j}:a]atrim=start={s0:.4f}:end={s1:.4f},asetpts=PTS-STARTPTS,aresample=48000,"
+                      f"afade=t=in:d={fin:.3f},afade=t=out:st={max(0, s1 - s0 - fout):.4f}:d={fout:.3f},"
+                      f"adelay={delay}:all=1[a{j}]")
+    # pictures: fold the shots together, dissolving where a shot asks for it
+    cur, cur_len, g = "v0", plan[idx[0]]["seg"], []
+    for j in range(1, len(idx)):
+        p = plan[idx[j]]
+        d = plan[idx[j - 1]]["out_ext"] + p["in_ext"]
+        out = f"x{j}"
+        if d > 0:
+            g.append(f"[{cur}][v{j}]xfade=transition=fade:duration={d / fps:.4f}:offset={(cur_len - d) / fps:.4f},settb=1/{fps}[{out}]")
+        else:
+            g.append(f"[{cur}][v{j}]concat=n=2:v=1:a=0,settb=1/{fps}[{out}]")
+        cur, cur_len = out, cur_len + p["seg"] - d
+    span = cur_len / fps
+    graph = ";".join(chains) + (";" + ";".join(g) if g else "")
+    graph += f";{''.join(f'[a{j}]' for j in range(len(idx)))}amix=inputs={len(idx)}:normalize=0:duration=longest,apad,atrim=duration={span:.4f}[a]"
+    total = total_f / fps
+    amix, extra = ["[a]"], len(idx)
+    off = base / fps   # ambience/music time at the first frame
+    if sb.get("ambience") and mix.get("ambience", True):
         amb = os.path.join(story_dir, "ambience.wav")
         stamp = amb + ".key"
         akey = sb["ambience"]
         if not (os.path.exists(amb) and os.path.exists(stamp) and open(stamp).read() == akey):
             log(f"ambience: {sb['ambience']}")
             open(amb, "wb").write(lemon.generate_audio(sb["ambience"], lemon.SFX_MODEL,
-                                                       duration=min(30, round(total) + 1), seed=base))
+                                                       duration=min(30, round(total) + 1), seed=sb.get("seed", 42)))
             open(stamp, "w").write(akey)
         inputs += ["-stream_loop", "-1", "-i", amb]
-        vol = 10 ** (-a.ambience_db / 20)
-        graph += (f";[{extra}:a]aresample=48000,atrim=duration={total:.3f},volume={vol:.3f},"
-                  f"afade=t=in:d=1,afade=t=out:st={max(0, total - 1.5):.3f}:d=1.5[amb]")
+        vol = 10 ** (-float(mix.get("ambience_db", 18)) / 20)
+        fades = "" if around is not None else f",afade=t=in:d=1,afade=t=out:st={max(0, total - 1.5):.3f}:d=1.5"
+        graph += (f";[{extra}:a]aresample=48000,atrim=start={off:.3f}:duration={span:.3f},asetpts=PTS-STARTPTS,"
+                  f"volume={vol:.3f}{fades}[amb]")
         amix.append("[amb]")
         extra += 1
-    if a.music:
-        log(f"music bed: ACE-Step, {total:.0f} s")
+    if mix.get("music"):
         music = os.path.join(story_dir, "music.wav")
-        mkey = f"{a.music}|{round(total) + 1}|{base}"
+        mkey = f"{mix['music']}|{round(total) + 1}|{sb.get('seed', 42)}"
         if not (os.path.exists(music) and os.path.exists(music + ".key") and open(music + ".key").read() == mkey):
-            open(music, "wb").write(lemon.generate_audio(a.music, lemon.MUSIC_MODEL, duration=round(total) + 1,
-                                                         seed=base))
+            log(f"music bed: ACE-Step, {total:.0f} s")
+            open(music, "wb").write(lemon.generate_audio(mix["music"], lemon.MUSIC_MODEL, duration=round(total) + 1,
+                                                         seed=sb.get("seed", 42)))
             open(music + ".key", "w").write(mkey)
         inputs += ["-i", music]
-        vol = 10 ** (-a.music_db / 20)
-        graph += (f";[{extra}:a]aresample=48000,atrim=duration={total:.3f},volume={vol:.3f},"
-                  f"afade=t=out:st={max(0, total - 2):.3f}:d=2[mus]")
+        vol = 10 ** (-float(mix.get("music_db", 14)) / 20)
+        fades = "" if around is not None else f",afade=t=out:st={max(0, total - 2):.3f}:d=2"
+        graph += (f";[{extra}:a]aresample=48000,atrim=start={off:.3f}:duration={span:.3f},asetpts=PTS-STARTPTS,"
+                  f"volume={vol:.3f}{fades}[mus]")
         amix.append("[mus]")
     # mix, then bring the whole film to a normal listening level (LTX's sound comes out quiet)
     graph += (f";{''.join(amix)}amix=inputs={len(amix)}:duration=first:normalize=0," if len(amix) > 1 else ";[a]")
     graph += "loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000[am]"
-    amap = "[am]"
+    vmap = f"[{cur}]"
+    if around is not None:   # just the seconds either side of the cut
+        a0 = (win[0] - base) / fps
+        a1 = (win[1] - base) / fps
+        graph += (f";{vmap}trim=start={a0:.4f}:end={a1:.4f},setpts=PTS-STARTPTS[pv];"
+                  f"[am]atrim=start={a0:.4f}:end={a1:.4f},asetpts=PTS-STARTPTS[pa]")
+        pdir = os.path.join(story_dir, "preview")
+        os.makedirs(pdir, exist_ok=True)
+        out = os.path.join(pdir, f"cut-{around:02d}-{tag}.webm")
+        r = subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", *inputs, "-filter_complex", graph,
+                            "-map", "[pv]", "-map", "[pa]", "-c:v", "libvpx", "-b:v", "4M", "-crf", "8",
+                            "-c:a", "libopus", "-b:a", "128k", out], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(f"ffmpeg failed: {r.stderr.strip()[:1200]}")
+        print(f"  {out}")
+        return out
+    log(f"joining {len(plan)} shots ({sum(1 for p in plan if p['dissolve'])} dissolves, "
+        f"{sum(1 for p in plan if p['overlap'])} sound overlaps{', colour matched' if gains else ''})")
     out_name = f"{name}-{tag}"
     joined = os.path.join(story_dir, f"{out_name}-raw.mkv")
     r = subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", *inputs,
-                        "-filter_complex", graph, "-map", "[v]", "-map", amap,
+                        "-filter_complex", graph, "-map", vmap, "-map", "[am]",
                         "-c:v", "libvpx", "-b:v", "8M", "-crf", "6", "-c:a", "pcm_s16le", joined],
                        capture_output=True, text=True)
     if r.returncode != 0:
-        raise RuntimeError(f"ffmpeg failed: {r.stderr.strip()[-800:]}")
+        raise RuntimeError(f"ffmpeg failed: {r.stderr.strip()[:1200]}")
     made = makevideo.make_copies(joined, story_dir, out_name, W * H)
-    log(f"done: {total:.0f} s of video, {n} shots, in {(time.time() - t0) / 60:.1f} min")
+    # what the page's timeline draws: the cut points actually used, and each take's motion and sound
+    edit = {"fps": fps, "total": total, "shots": [
+        {"take": p["take"], "frames": p["frames"], "head": p["head"] / fps, "len": p["len"] / fps,
+         "auto": p["auto"], "note": p["note"], "spikes": [i / fps for i in spikes(p["an"]["motion"])],
+         "onset": None if p["an"]["onset"] is None else p["an"]["onset"] / fps,
+         "motion": p["an"]["motion"], "sound": p["an"]["sound"]} for p in plan]}
+    json.dump(edit, open(os.path.join(seg_dir, "edit.json"), "w"))
     for line in made:
         print(f"  {line}")
+    return made

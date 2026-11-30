@@ -196,7 +196,9 @@ storyboard new knight-dragon "a knight fights a dragon on a cliff at sunset" --s
 storyboard frames knight-dragon --only 3,4      # redraw shots whose first frame you don't like
 storyboard render knight-dragon --draft          # quick low-res pass, one take per shot
 storyboard render knight-dragon --music "epic orchestral battle music, drums, brass"
-storyboard pick knight-dragon 4 2                # use take 2 of shot 4, then render again (re-joins only)
+storyboard pick knight-dragon 4 2                # use take 2 of shot 4, then re-join:
+storyboard join knight-dragon                     # re-cut the rendered takes (seconds, never renders)
+storyboard join knight-dragon --draft --around 4  # preview just the cut into shot 4
 ```
 
 By default a storyboard is a **shot list cut together**, the way people who get good results
@@ -257,6 +259,24 @@ from video models work. The older mode, one continuous take, is `--continuous` (
    **Shortening** a shot never re-renders it: the take is long enough, so it's trimmed at
    the new cut. It keeps the start of the action, so re-render (`--only N`) if the action no
    longer finishes. Lengthening a shot renders new takes.
+
+**Cutting.** The join is an edit, not a plain concatenation, and `storyboard join` redoes it
+in about 15 s without rendering:
+- Each take is rendered with 0.5 s of **lead-in** that the cut drops: a take opens on its
+  still first frame and needs about half a second to get moving. Cutting from a moving shot
+  into a frozen one made every cut feel jarring. The cut-in stops before the take's first
+  clear sound, so no line is clipped. (Takes rendered before this have about 0.2–0.4 s to spare.)
+- With an automatic cut-in, a shot **ends early** when its picture stops moving (the subject
+  has left the frame, a door has shut) or jumps (a flash or a morph), within limits.
+- Per shot, set on the portal's timeline: `head` (where the shot starts in its take),
+  `dissolve` (seconds of cross-dissolve from the previous shot) and `overlap` (sound overlap
+  with the previous shot: + starts this shot's sound early, a **J-cut**; − lets the previous
+  shot's sound run on, an **L-cut**). Dissolves use spare frames either side, so the film's
+  timing doesn't change.
+- **Colour matching** (on by default, `"grade": false` turns it off) pulls each shot's white
+  balance and brightness part of the way to the scene average, so cuts don't jump in colour.
+- The sound settings of the last render (ambience, music) are kept in `"mix"` and reused.
+- `shots-<draft|full>/edit.json` records the cut points used, with each take's motion and sound.
 
 Output in `out/story/<name>/`: `key-NN.png` (first frames), `storyboard.png`,
 `<name>-animatic.webm`, `shots-draft/` and `shots-full/` (every take), and
@@ -460,6 +480,15 @@ Then open `http://localhost:7870/` on this machine.
   That tab shows its keyframes and warns about missing or WEAK ones, with the same render options
   as the storyboard page (shots mode: draft, takes, re-render shots, music bed, ambience;
   continuous mode: draft, keyframe strength, re-render segments, music bed).
+- **Timeline (shots mode).** Under the render form on a storyboard page. Each shot is a
+  block sized by its length, drawn over its take's motion (orange) and sound (blue). Weak
+  shots have a red border, and hatching shows an end the cut trimmed automatically.
+  - Drag a block's left edge to change where the shot starts in its take, or its right edge
+    to change its length. Striped red means it's longer than the take, so it needs a re-render.
+  - Click a block for its cut-in, length, cut previews and *Re-render this shot*.
+  - Click the mark between two blocks to set a dissolve or a J/L sound overlap.
+  - *Preview this cut* joins 1.5 s either side straight away.
+  - *Save and re-cut* queues a re-join, which takes seconds. Picking another take also re-joins.
 - **Live updates.** The portal pushes job and storyboard changes to open pages over one
   server-sent-events connection (`/api/events`), so pages don't poll. The Jobs list, the job
   counter, the Library and storyboard pages update by themselves. Only a job's log is fetched
@@ -525,7 +554,7 @@ If the service should keep running while you're logged out, run
 | `art3d.py` | system Python | Your art → posed concept → `make3d` (the `art3d` command) |
 | `makevideo.py` | system Python | Prompt/image → video with sound via `sd-cli` (the `makevideo` command) |
 | `storyboard.py` | system Python | Idea → shot list → keyframes → stitched long video (the `storyboard` command) |
-| `shots.py` | system Python | Shots mode for `storyboard`: shot-list planner, first frames with a location plate, animatic, per-shot takes ranked by the vision model, hard-cut assembly with ambience |
+| `shots.py` | system Python | Shots mode for `storyboard`: shot-list planner, first frames with a location plate, animatic, per-shot takes ranked by the vision model, the join (automatic cut points, dissolves, J/L sound overlaps, colour matching, ambience) |
 | `makesound.py` | system Python | Music and sound effects via Lemonade (the `makesound` command) |
 | `portal.py` | system Python | Web portal for all of the above (the `portal` command; page in `portal/`) |
 | `lemon.py` | system Python | Calls Lemonade: Flux generate/edit, TRELLIS |

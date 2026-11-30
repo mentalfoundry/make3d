@@ -675,7 +675,7 @@ async function storyPage(name) {
       <div class="grid shot-meta">
         <label class="small">Shot size<select data-kf="${i}" data-f="size">${SHOT_SIZES.map(z => `<option${z === k.size ? " selected" : ""}>${z}</option>`).join("")}</select></label>
         <label class="small">Camera<input type="text" data-kf="${i}" data-f="camera" value="${esc(k.camera || "")}"></label>
-        <label class="small">Seconds<input type="number" min="1" max="8" step="0.5" data-kf="${i}" data-f="seconds" value="${esc(k.seconds)}"></label>
+        <label class="small">Seconds<input type="number" min="1" max="8" data-kf="${i}" data-f="seconds" value="${esc(k.seconds)}" step="any"></label>
         <label class="small">In shot<input type="text" data-kf="${i}" data-f="who" value="${esc((k.who || []).join(", "))}" title="Names from the cast: ${esc(castNames.join(", "))}"></label>
         ${(sb.views || []).length > 1 ? `<label class="small">Camera faces<select data-kf="${i}" data-f="view">${sb.views.map(v => `<option value="${esc(v.id)}"${v.id === k.view ? " selected" : ""} title="${esc(v.looking)}">${esc(v.id)}</option>`).join("")}</select></label>` : ""}
         <label class="small" title="Zoom into the rendered shot to crop out problems at the edge (applied when the shots are joined, no re-render)">Punch in<select data-kf="${i}" data-f="punchsel">${PUNCH_OPTIONS.map(([v, t]) => `<option value="${v}"${v === getField(k, "punchsel") ? " selected" : ""}>${t}</option>`).join("")}</select></label>
@@ -733,6 +733,7 @@ async function storyPage(name) {
     <div id="sb-active"></div>
     <div class="media-grid" id="sb-vids">${vidsHtml()}</div>
     ${renderFormHtml(sb)}
+    ${shotsMode ? `<div class="card stack" id="tl-card"></div>` : ""}
     <div class="row spread"><h3 style="margin:0">${shotsMode ? "Shots" : "Keyframes"}</h3><span class="row"><span class="muted small" id="sb-polled"></span><button class="small" id="redraw-all">Redraw all</button></span></div>
     <div class="kf-grid">${kfs}</div>
     ${shotsMode ? "" : `<div class="card stack"><h3>Segments</h3>${segs}</div>`}
@@ -741,6 +742,8 @@ async function storyPage(name) {
   bindItemButtons(main.querySelector(".item-actions"), (p, n) => { location.hash = p ? `#story/${encodeURIComponent(n)}` : "#story"; });
   const FIELDS = "[data-kf], [data-seg], [data-top]";
   main.querySelectorAll(FIELDS).forEach(t => { t.dataset.orig = t.value; });
+  // timeline edits not saved yet: {shot: {head, dissolve, overlap}}, and the colour matching switch
+  const tl = { edits: {}, sel: null, tag: info.edit?.full ? "full" : "draft", px: 56, drag: null };
 
   const saveText = async () => {
     const next = JSON.parse(JSON.stringify(info.storyboard));
@@ -749,10 +752,13 @@ async function storyPage(name) {
     main.querySelectorAll("[data-kf]").forEach(t => { if (edited(t)) setField(next.keyframes[+t.dataset.kf], t.dataset.f || "image", t.value.trim()); });
     main.querySelectorAll("[data-seg]").forEach(t => { if (edited(t)) next.segments[+t.dataset.seg][t.dataset.f] = t.value.trim(); });
     main.querySelectorAll("[data-top]").forEach(t => { if (edited(t)) next[t.dataset.top] = t.value.trim(); });
+    for (const [k, e] of Object.entries(tl.edits)) { Object.assign(next.keyframes[+k], e); changed = true; }
+    if (tl.grade !== undefined) { next.grade = tl.grade; changed = true; }
     if (!changed) return false;
     await api(`api/story/${encodeURIComponent(name)}`, { storyboard: next });
     main.querySelectorAll(FIELDS).forEach(t => { t.dataset.orig = t.value; });
     info.storyboard = next;
+    tl.edits = {}; delete tl.grade;
     return true;
   };
   const run = async body => {
@@ -788,9 +794,7 @@ async function storyPage(name) {
     try {
       const draft = b.dataset.tag === "draft";
       await api(`api/story/${encodeURIComponent(name)}/pick`, { shot: +b.dataset.i, take: +b.dataset.t, draft });
-      const v = await formValues(rf, renderFields(sb));
-      delete v.only;
-      await run({ step: "render", ...v, draft });
+      await run({ step: "join", draft });
     } catch (err) { b.disabled = false; alert(err.message); }
   });
   $("#save").onclick = async () => {
@@ -822,6 +826,170 @@ async function storyPage(name) {
         : `${/adjust/.test(j.title) ? "Adjusting" : "Redrawing"}… ${j.started ? fmtClock(now - j.started) : ""}`;
     });
   };
+  // ---- timeline (shots mode): every shot as a block sized by its length, drawn over its
+  // take's motion (line) and sound (shading); drag the edges to trim, click a cut to set how
+  // the two shots join. Edits are applied by re-joining the rendered takes: seconds, no render.
+  const FPS = () => info.edit?.[tl.tag]?.fps || 24;
+  const shotVal = (k, f) => tl.edits[k]?.[f] !== undefined ? tl.edits[k][f] : info.storyboard.keyframes[k][f];
+  const secondsOf = k => +(main.querySelector(`[data-kf="${k}"][data-f="seconds"]`)?.value) || info.storyboard.keyframes[k].seconds;
+  const setEdit = (k, f, v) => { (tl.edits[k] = tl.edits[k] || {})[f] = v; };
+  const spark = (vals, a, b, h, cls) => {   // a polyline over frames a..b, scaled to the take's peak
+    const seg = vals.slice(Math.max(0, a), Math.max(a + 2, b)), top = Math.max(...vals, 1e-6);
+    if (seg.length < 2) return "";
+    return `<polyline class="${cls}" vector-effect="non-scaling-stroke" points="${seg.map((v, i) => `${(i / (seg.length - 1) * 100).toFixed(2)},${(h - Math.min(1, v / top) * h).toFixed(2)}`).join(" ")}"/>`;
+  };
+  const cutLabel = k => {
+    const d = +shotVal(k, "dissolve") || 0, o = +shotVal(k, "overlap") || 0;
+    return (d ? "◇" : "│") + (o > 0 ? "J" : o < 0 ? "L" : "");
+  };
+  function drawTimeline() {
+    const card = $("#tl-card");
+    if (!card) return;
+    const ed = info.edit?.[tl.tag], fps = FPS(), sbk = info.storyboard.keyframes;
+    const have = ["draft", "full"].filter(t => info.edit?.[t]);
+    const blocks = sbk.map((k, i) => {
+      const e = ed?.shots?.[i], secs = secondsOf(i);
+      const takeLen = e ? e.frames / fps : null;
+      const headSet = shotVal(i, "head");
+      const head = headSet ?? (e ? e.head : 0);
+      const used = e && e.auto && headSet == null ? Math.min(secs, e.len) : secs;   // automatic early out
+      const over = takeLen != null && head + secs > takeLen + 1e-3;
+      const check = (info.storyboard.checks || {})[String(i)], pick = info.storyboard.takes?.[tl.tag]?.[i];
+      const weak = (check && !check.ok) || pick?.weak;
+      const a = Math.round(head * fps), b = Math.round((head + secs) * fps);
+      const cutPct = secs > used ? (used / secs * 100) : 100;
+      const tip = [`Shot ${i} · ${k.size} · ${secs.toFixed(2)} s`, e ? `take ${e.take + 1}, cut in at ${head.toFixed(2)} s${headSet == null ? " (auto)" : ""}` : "not rendered yet",
+        e?.note && headSet == null ? e.note : "", over ? "longer than the take: needs a re-render" : "", weak ? "flagged weak" : ""].filter(Boolean).join("\n");
+      return `${i ? `<button class="tl-cut${tl.sel === `c${i}` ? " sel" : ""}" data-cut="${i}" title="Cut into shot ${i}: click to set a dissolve or sound overlap">${cutLabel(i)}</button>` : ""}
+        <div class="tl-block${weak ? " weak" : ""}${over ? " over" : ""}${tl.sel === `s${i}` ? " sel" : ""}" data-blk="${i}" style="width:${Math.max(24, secs * tl.px)}px" title="${esc(tip)}">
+          <img src="${outUrl(`story/${name}/${kfile(i)}`)}?v=${Math.round(info.mtimes[kfile(i)] || 0)}" alt="" draggable="false">
+          <svg viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden="true">${e ? spark(e.sound, a, b, 30, "snd") + spark(e.motion, a, b, 30, "mot") : ""}</svg>
+          ${cutPct < 100 ? `<div class="tl-trim" style="left:${cutPct}%" title="${esc(e.note || "trimmed automatically")}"></div>` : ""}
+          <span class="tl-num">${i}${headSet != null || tl.edits[i] ? "*" : ""}</span><span class="tl-len">${used.toFixed(1)}s</span>
+          <div class="tl-h left" data-h="left" title="Drag: where the shot starts in its take"></div><div class="tl-h right" data-h="right" title="Drag: the shot's length"></div>
+        </div>`;
+    }).join("");
+    const grade = tl.grade ?? (info.storyboard.grade ?? true);
+    const dirty = Object.keys(tl.edits).length || tl.grade !== undefined
+      || [...main.querySelectorAll('[data-f="seconds"]')].some(t => t.value !== t.dataset.orig);
+    card.innerHTML = `<div class="row spread"><h3 style="margin:0">Timeline</h3>
+        <span class="row small">${have.length > 1 ? have.map(t => `<button class="small ${t === tl.tag ? "primary" : "ghost"}" data-tltag="${t}">${t}</button>`).join("") : have.length ? `<span class="muted">${tl.tag} takes</span>` : ""}
+          <button class="small ghost" data-zoom="-1" title="Zoom out">−</button><button class="small ghost" data-zoom="1" title="Zoom in">+</button></span></div>
+      <p class="muted small" style="margin:0">${ed ? `Each block is a shot over its take's <span class="key-mot">motion</span> and <span class="key-snd">sound</span>. Drag a block's edges to trim it; click a block or the cut between two blocks to change it. A hatched end was trimmed automatically because the picture stops moving or jumps. Changes re-cut the film in seconds, without rendering.` : "Render a draft first: the timeline then shows each shot's motion and lets you trim and set the cuts."}</p>
+      <div class="tl" id="tl">${blocks}</div>
+      <div id="tl-panel">${panelHtml()}</div>
+      <div class="row"><button class="primary" id="tl-apply" ${ed ? "" : "disabled"}>Save and re-cut the ${tl.tag}</button>
+        <label class="check small"><input type="checkbox" id="tl-grade" ${grade ? "checked" : ""}> Match colour between shots</label>
+        <span class="small ${dirty ? "" : "muted"}" id="tl-msg">${dirty ? "Unsaved timeline changes" : ""}</span></div>`;
+    bindTimeline();
+  }
+  function panelHtml() {
+    const ed = info.edit?.[tl.tag], fps = FPS();
+    if (!tl.sel) return `<p class="muted small" style="margin:0">Nothing selected.</p>`;
+    const i = +tl.sel.slice(1);
+    if (tl.sel[0] === "c") {
+      const d = +shotVal(i, "dissolve") || 0, o = +shotVal(i, "overlap") || 0;
+      const oText = o > 0 ? `shot ${i}'s sound starts ${o.toFixed(2)} s early, under shot ${i - 1} (J-cut: draws you into the next shot)`
+        : o < 0 ? `shot ${i - 1}'s sound runs on ${(-o).toFixed(2)} s over shot ${i} (L-cut: a line or reaction carries across)` : "the sound cuts with the picture";
+      return `<div class="tl-panel stack"><b>Cut from shot ${i - 1} into shot ${i}</b>
+        <div class="grid">
+          <label class="small">Picture<select data-pe="dissolve">${[[0, "Hard cut"], [0.25, "Dissolve, ¼ s"], [0.5, "Dissolve, ½ s"], [1, "Dissolve, 1 s"]].map(([v, t]) => `<option value="${v}"${v === d ? " selected" : ""}>${t}</option>`).join("")}${[0, 0.25, 0.5, 1].includes(d) ? "" : `<option value="${d}" selected>Dissolve, ${d} s</option>`}</select><span class="help">Hard cuts are normal; a dissolve suggests time passing or softens a jump.</span></label>
+          <label class="small">Sound overlap: <b id="tl-o">${o > 0 ? "+" : ""}${o.toFixed(2)} s</b><input type="range" min="-1" max="1" step="0.05" value="${o}" data-pe="overlap"><span class="help" id="tl-ot">${esc(oText)}</span></label>
+        </div>
+        <div class="row"><button class="small" data-prev="${i}" ${ed ? "" : "disabled"}>Preview this cut</button><span class="muted small">Saves your changes, then joins 1.5 s either side (takes a few seconds).</span><span class="error small" id="tl-perr"></span></div>
+        <div id="tl-pv"></div></div>`;
+    }
+    const k = info.storyboard.keyframes[i], e = ed?.shots?.[i], headSet = shotVal(i, "head");
+    const head = headSet ?? (e ? e.head : 0), secs = secondsOf(i);
+    return `<div class="tl-panel stack"><div class="row spread"><b>Shot ${i} · ${esc(k.size)} · ${secs.toFixed(2)} s</b><a href="#" class="small" data-goto="${i}">Edit this shot's text ↓</a></div>
+      <p class="small muted" style="margin:0">${esc(k.action || "")}</p>
+      ${e ? `<div class="grid">
+        <label class="small">Starts in the take at (s)<input type="number" min="0" step="${(1 / fps).toFixed(4)}" value="${head.toFixed(2)}" data-pe="head" ${headSet == null ? `placeholder="auto"` : ""}><span class="help">${headSet == null ? `Automatic: skips the take's still opening${e.onset != null ? `, stopping before its first sound at ${e.onset.toFixed(2)} s` : ""}.` : `Set by you. <a href="#" data-auto="${i}">Back to automatic</a>`}</span></label>
+        <label class="small">Length (s)<input type="number" min="1" max="8" step="${(1 / fps).toFixed(4)}" value="${secs.toFixed(2)}" data-pe="seconds"><span class="help">This take is ${(e.frames / fps).toFixed(2)} s long; longer needs a re-render.</span></label>
+      </div>
+      ${e.note && headSet == null ? `<p class="small" style="margin:0">Automatic trim: ${esc(e.note)}.</p>` : ""}` : `<p class="small muted">Not rendered yet.</p>`}
+      <div class="row">${i ? `<button class="small ghost" data-prev="${i}" ${e ? "" : "disabled"}>Preview cut in</button>` : ""}${i < info.storyboard.keyframes.length - 1 ? `<button class="small ghost" data-prev="${i + 1}" ${e ? "" : "disabled"}>Preview cut out</button>` : ""}
+        <button class="small ghost" data-rerender="${i}">Re-render this shot (new take)</button><span class="error small" id="tl-perr"></span></div>
+      <div id="tl-pv"></div></div>`;
+  }
+  function bindTimeline() {
+    const card = $("#tl-card"), fps = FPS();
+    card.querySelectorAll("[data-tltag]").forEach(b => b.onclick = () => { tl.tag = b.dataset.tltag; drawTimeline(); });
+    card.querySelectorAll("[data-zoom]").forEach(b => b.onclick = () => { tl.px = Math.max(16, Math.min(200, tl.px * (+b.dataset.zoom > 0 ? 1.4 : 1 / 1.4))); drawTimeline(); });
+    card.querySelectorAll("[data-cut]").forEach(b => b.onclick = () => { tl.sel = `c${b.dataset.cut}`; drawTimeline(); });
+    card.querySelectorAll("[data-blk]").forEach(b => b.addEventListener("click", ev => {
+      if (tl.justDragged) { tl.justDragged = false; return; }
+      tl.sel = `s${b.dataset.blk}`; drawTimeline();
+    }));
+    $("#tl-grade").onchange = e => { tl.grade = e.target.checked; drawTimeline(); };
+    card.querySelectorAll("[data-pe]").forEach(inp => inp.oninput = () => {
+      const i = +tl.sel.slice(1), f = inp.dataset.pe, v = +inp.value;
+      if (f === "seconds") { setSeconds(i, v); return; }
+      setEdit(i, f, f === "head" ? Math.max(0, v) : v);
+      if (f === "overlap") {   // live label without redrawing (keeps the slider under the pointer)
+        $("#tl-o").textContent = `${v > 0 ? "+" : ""}${v.toFixed(2)} s`;
+        $("#tl-ot").textContent = v > 0 ? `shot ${i}'s sound starts ${v.toFixed(2)} s early, under shot ${i - 1} (J-cut: draws you into the next shot)`
+          : v < 0 ? `shot ${i - 1}'s sound runs on ${(-v).toFixed(2)} s over shot ${i} (L-cut: a line or reaction carries across)` : "the sound cuts with the picture";
+        const c = card.querySelector(`[data-cut="${i}"]`); if (c) c.textContent = cutLabel(i);
+        $("#tl-msg").textContent = "Unsaved timeline changes";
+        return;
+      }
+    });
+    card.querySelectorAll("[data-pe]").forEach(inp => inp.onchange = () => drawTimeline());
+    card.querySelectorAll("[data-auto]").forEach(a => a.onclick = ev => { ev.preventDefault(); setEdit(+a.dataset.auto, "head", null); drawTimeline(); });
+    card.querySelectorAll("[data-goto]").forEach(a => a.onclick = ev => {
+      ev.preventDefault(); main.querySelector(`[data-card="${a.dataset.goto}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    card.querySelectorAll("[data-rerender]").forEach(b => b.onclick = async () => {
+      try { await run({ step: "render", draft: tl.tag === "draft", only: b.dataset.rerender }); } catch (e) { $("#tl-perr").textContent = e.message; }
+    });
+    card.querySelectorAll("[data-prev]").forEach(b => b.onclick = async () => {
+      b.disabled = true; $("#tl-perr").textContent = ""; $("#tl-pv").innerHTML = `<span class="muted small">Joining…</span>`;
+      try {
+        await saveText();
+        const r = await api(`api/story/${encodeURIComponent(name)}/preview`, { shot: +b.dataset.prev, draft: tl.tag === "draft" });
+        $("#tl-pv").innerHTML = `<video src="${outUrl(r.file)}?v=${r.mtime}" controls autoplay playsinline class="tl-video"></video>`;
+        $("#tl-msg").textContent = "";
+      } catch (e) { $("#tl-pv").innerHTML = ""; $("#tl-perr").textContent = e.message; }
+      b.disabled = false;
+    });
+    $("#tl-apply").onclick = async () => {
+      $("#tl-msg").textContent = "";
+      try { await run({ step: "join", draft: tl.tag === "draft" }); $("#tl-msg").textContent = "Re-cutting… the film above updates when it's done."; }
+      catch (e) { $("#tl-msg").textContent = e.message; }
+    };
+    // trimming: drag a block's left edge (where it starts in its take) or right edge (its length)
+    card.querySelectorAll(".tl-h").forEach(h => h.onpointerdown = ev => {
+      ev.preventDefault(); ev.stopPropagation();
+      const blk = h.closest("[data-blk]"), i = +blk.dataset.blk, e = info.edit?.[tl.tag]?.shots?.[i];
+      const head0 = shotVal(i, "head") ?? (e ? e.head : 0), secs0 = secondsOf(i), x0 = ev.clientX;
+      const takeLen = e ? e.frames / fps : 8;
+      tl.drag = { i };
+      try { h.setPointerCapture(ev.pointerId); } catch { }
+      const snap = v => Math.round(v * fps) / fps;
+      h.onpointermove = mv => {
+        const ds = (mv.clientX - x0) / tl.px;
+        if (h.dataset.h === "left") {
+          if (!e) return;
+          const head = snap(Math.max(0, Math.min(head0 + secs0 - 1, head0 + ds)));
+          setEdit(i, "head", head);
+          setSeconds(i, snap(secs0 - (head - head0)), true);
+        } else {
+          setSeconds(i, snap(Math.max(1, Math.min(8, secs0 + ds))), true);
+        }
+        blk.style.width = `${Math.max(24, secondsOf(i) * tl.px)}px`;
+        blk.classList.toggle("over", (shotVal(i, "head") ?? (e ? e.head : 0)) + secondsOf(i) > takeLen + 1e-3);
+        blk.querySelector(".tl-len").textContent = `${secondsOf(i).toFixed(1)}s`;
+      };
+      h.onpointerup = () => { h.onpointermove = h.onpointerup = null; tl.drag = null; tl.justDragged = true; tl.sel = `s${i}`; drawTimeline(); };
+    });
+  }
+  function setSeconds(i, v, quiet) {
+    const inp = main.querySelector(`[data-kf="${i}"][data-f="seconds"]`);
+    if (inp) inp.value = String(Math.round(Math.max(1, Math.min(8, v)) * 1000) / 1000);
+    if (!quiet) drawTimeline();
+  }
+
   async function refresh() {
     let next;
     try { next = await api(`api/story/${encodeURIComponent(name)}`); } catch { return; }
@@ -847,9 +1015,14 @@ async function storyPage(name) {
     });
     const vids = next.videos.map(v => v + next.mtimes[v]).join();
     if (vids !== old.videos.map(v => v + old.mtimes[v]).join()) $("#sb-vids").innerHTML = vidsHtml();
+    if (shotsMode && !tl.drag) drawTimeline();
     showActive();
     drawBusy();
     $("#sb-polled").textContent = `updated ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
+  }
+  if (shotsMode) {
+    drawTimeline();
+    main.querySelectorAll('[data-f="seconds"]').forEach(t => t.addEventListener("input", () => drawTimeline()));
   }
   showActive();
   drawBusy();
