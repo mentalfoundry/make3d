@@ -14,6 +14,7 @@ with extra fields: size, camera, who, action, line, sound, seconds.
 """
 import hashlib, json, os, re, shutil, subprocess, time
 
+import fluxcli
 import lemon
 import makevideo
 
@@ -356,6 +357,28 @@ im.save(dst)
     return out
 
 
+def character_loras(sb, i):
+    """[(lora, weight)] and a prompt prefix for the people in shot i who have a character LoRA
+    (cast entry "lora": file name in models/flux2/loras, "trigger": its trigger word)."""
+    cast = slug_names(sb)
+    loras, intro = [], []
+    for n in sb["keyframes"][i].get("who") or []:
+        c = cast.get(n)
+        if c and fluxcli.has_lora(c.get("lora")):
+            loras.append((c["lora"], float(c.get("lora_weight") or 1.1)))
+            if c.get("trigger"):
+                intro.append(f"{c['trigger']} is {c['tag']}.")
+    return loras, " ".join(intro)
+
+
+def _edit(sb, i, prompt, images, size, seed):
+    """Flux edit through Lemonade, or through sd-cli when someone in the shot has a LoRA."""
+    loras, intro = character_loras(sb, i)
+    if loras:
+        return fluxcli.edit_image(f"{intro} {prompt}", images, size=size, seed=seed, loras=loras)
+    return lemon.edit_image(prompt, images, size=size, seed=seed)
+
+
 def draw(sb, i, story_dir, seed, note="", adjust_from=None, python="python3"):
     """Draw shot i's first frame. Returns PNG bytes."""
     refs = shot_refs(sb, i, story_dir)
@@ -368,12 +391,12 @@ def draw(sb, i, story_dir, seed, note="", adjust_from=None, python="python3"):
                   f"{sb['keyframes'][i]['image']} Keep its composition, people, setting, lighting "
                   f"and style, and change only this: {note} Style: {sb['style']} Cinematic film "
                   f"still, no text, no watermark, no borders.")
-        return lemon.edit_image(prompt, paths + [adjust_from], size=FRAME_SIZE, seed=seed)[0]
+        return _edit(sb, i, prompt, paths + [adjust_from], FRAME_SIZE, seed)[0]
     plate = shot_plate(sb, story_dir, i, seed, python)
     prompt = frame_prompt(sb, i, names, plate=True)
     if note:
         prompt += f" Director's note for this drawing, follow it closely: {note}"
-    return lemon.edit_image(prompt, paths + [plate], size=FRAME_SIZE, seed=seed)[0]
+    return _edit(sb, i, prompt, paths + [plate], FRAME_SIZE, seed)[0]
 
 
 CHECK = """{sheets}{plate}The last image is the first frame of a film shot. It was supposed to show:

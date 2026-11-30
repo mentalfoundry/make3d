@@ -298,6 +298,52 @@ strength 0.6 (`"camera_lora_weight"` in storyboard.json). Push-ins work without 
 it they stay centred. `--no-camera-lora` (or *No camera LoRA* in the portal) renders without
 it. `makevideo --lora NAME[:WEIGHT]` applies any LTX-2.3 LoRA from `models/ltx2/loras`.
 
+**Character LoRAs (`charlora`, optional).** A small add-on trained on one cast member so
+Flux draws the same person in every first frame:
+
+```sh
+charlora all gpu-handover devman1        # dataset (~25 min) + train (~3 h) + install
+storyboard frames gpu-handover --only 1,8,12,14   # redraw that person's shots
+```
+
+- `dataset` makes ~24 photos of the person from their sheet and their best film frame
+  (varied framing, angle, lighting, expression), each checked by the vision model, with
+  captions that leave out what should stick to the trigger word (face, hair, clothes).
+  Look through `~/apps/lora-train/data/<name>/` and delete any that aren't them.
+- `train` trains on FLUX.2 Klein **base** 4B with ai-toolkit (rank 16, 1250 steps).
+  It unloads Lemonade's models first; training uses ~22 GB of GPU memory and most of the RAM.
+  Measured: about 9 s a step, **3 h 10 min** for 1250 steps.
+- `install` copies it to `models/flux2/loras/<name>.safetensors` and sets `lora`, `trigger`
+  and `lora_weight` on the cast entry. Shots with that person are then drawn by sd-cli on
+  Lemonade's own Flux files with the LoRA (`tools/fluxcli.py`); everything else stays on Lemonade.
+- **Strength:** the LoRA is trained on the base model and applied to the distilled one that
+  draws, so 1.0 is weak (at 750 steps it left off the glasses). 1.4 looks airbrushed, with
+  orange skin and haloed hair. Default 1.1.
+- **Result on "The GPU Handover":** the four redrawn shots matched each other a little more
+  tightly (identical glasses, hair and face), but they were already close, because the
+  character sheets and plates do most of the work. It looks a little glossier than without.
+  Worth it for a recurring character, a cast that isn't holding together, or many films with
+  the same person; not needed for every storyboard.
+
+One-time setup of the training environment (Python 3.12 + AMD's gfx1151 ROCm PyTorch, ~20 GB
+with the models; nothing system-wide):
+
+```sh
+mkdir -p ~/apps/uv && curl -sL https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-unknown-linux-gnu.tar.gz \
+  | tar xz -C ~/apps/uv --strip-components=1
+mkdir -p ~/apps/lora-train && cd ~/apps/lora-train
+~/apps/uv/uv venv --python 3.12 venv
+git clone https://github.com/ostris/ai-toolkit.git     # tested at c3e949f
+printf 'torch==2.11.0+rocm7.13.0\ntorchvision==0.26.0+rocm7.13.0\ntorchaudio==2.11.0+rocm7.13.0\ntorchcodec; sys_platform=="never"\nbitsandbytes; sys_platform=="never"\n' > overrides.txt
+~/apps/uv/uv pip install --python venv/bin/python -r ai-toolkit/requirements.txt --override overrides.txt \
+  --extra-index-url https://repo.amd.com/rocm/whl/gfx1151/ --index-strategy unsafe-best-match
+HF_HOME=$PWD/hf venv/bin/python -c "from huggingface_hub import hf_hub_download as d, snapshot_download as s; \
+  d('black-forest-labs/FLUX.2-klein-base-4B','flux-2-klein-base-4b.safetensors'); s('Qwen/Qwen3-4B'); s('ai-toolkit/flux2_vae')"
+```
+
+The overrides keep AMD's PyTorch (ai-toolkit's own pins would pull a CUDA build) and leave
+out bitsandbytes (CUDA only; the config uses plain AdamW) and torchcodec (video datasets only).
+
 Output in `out/story/<name>/`: `key-NN.png` (first frames), `storyboard.png`,
 `<name>-animatic.webm`, `shots-draft/` and `shots-full/` (every take), and
 `<name>-draft.webm`/`-full.webm` (+ `.ogv`, `.mp4`).
@@ -574,6 +620,8 @@ If the service should keep running while you're logged out, run
 | `art3d.py` | system Python | Your art → posed concept → `make3d` (the `art3d` command) |
 | `makevideo.py` | system Python | Prompt/image → video with sound via `sd-cli` (the `makevideo` command) |
 | `storyboard.py` | system Python | Idea → shot list → keyframes → stitched long video (the `storyboard` command) |
+| `charlora.py` | system Python (trains in `~/apps/lora-train`) | Character LoRAs: training photos, ai-toolkit training on FLUX.2 Klein base 4B, install into a storyboard |
+| `fluxcli.py` | system Python | Flux.2 Klein through sd-cli with LoRAs (Lemonade's image endpoint can't take one) |
 | `shots.py` | system Python | Shots mode for `storyboard`: shot-list planner, first frames with a location plate, animatic, per-shot takes ranked by the vision model, the join (automatic cut points, dissolves, J/L sound overlaps, colour matching, ambience) |
 | `makesound.py` | system Python | Music and sound effects via Lemonade (the `makesound` command) |
 | `portal.py` | system Python | Web portal for all of the above (the `portal` command; page in `portal/`) |
