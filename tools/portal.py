@@ -12,7 +12,7 @@ Settings live in ~/.config/make3d/portal.json (or $MAKE3D_PORTAL_CONFIG), readab
 Uploads and job logs go in out/portal/.
 """
 import argparse, base64, getpass, hashlib, hmac, http.server, json, mimetypes, os, queue, re
-import secrets, shutil, signal, socketserver, subprocess, sys, threading, time
+import io, secrets, shutil, signal, socketserver, subprocess, sys, threading, time, zipfile
 import urllib.error, urllib.parse, urllib.request
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
@@ -28,7 +28,7 @@ LEMONADE_KEY_FILE = os.path.expanduser("~/.config/lemonade/api-key")
 SESSION_DAYS = 30
 MAX_BODY = 200 * 1024 * 1024
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp")
-NAMED_DIRS = {"video", "sound", "story", "portal"}   # out/<x> that are not 3D models
+NAMED_DIRS = {"video", "sound", "story", "portal", "2d"}   # out/<x> that are not 3D models
 
 sys.path.insert(0, TOOLS)
 import lemon   # noqa: E402  (model names only; requests go through the configured URL)
@@ -403,7 +403,100 @@ def build_job(tool, form, job_id):
         else:
             raise BadRequest("unknown storyboard step")
         return "storyboard", args, title, f"story/{name}"
+    if tool == "make2d":
+        return build_2d(form, up_dir, args, opt, flag)
     raise BadRequest("unknown tool")
+
+
+def _csv(form, k, pattern, what, maxn=20):
+    """A list (or comma-separated text) of short tokens, each matching pattern."""
+    v = form.get(k)
+    items = v if isinstance(v, list) else str(v or "").split(",")
+    items = [str(x).strip() for x in items if str(x).strip()]
+    if len(items) > maxn or not all(re.fullmatch(pattern, x) for x in items):
+        raise BadRequest(f"{what} look like {pattern.replace(chr(92), '')}")
+    return items
+
+
+def build_2d(form, up_dir, args, opt, flag):
+    step = _s(form, "step", required=True)
+    name = slug(_s(form, "name", required=True))
+    if not name:
+        raise BadRequest("give the character a name")
+    exists = os.path.exists(os.path.join(OUT, "2d", name, "character.json"))
+    if step != "new" and not exists:
+        raise BadRequest("no such 2D character")
+
+    def sprite_opts():
+        sizes = _csv(form, "sizes", r"\d{1,3}", "sizes")
+        if sizes:
+            if not all(8 <= int(x) <= 256 for x in sizes):
+                raise BadRequest("sprite sizes must be 8 to 256 pixels")
+            args.extend(["--sizes", ",".join(sizes)])
+        opt("look", "--look", choices=["pixel", "smooth"])
+        opt("colors", "--colors", int, 2, 64)
+        opt("outline", "--outline", choices=["auto", "on", "off"])
+
+    if step == "new":
+        if exists and not form.get("force"):
+            raise BadRequest(f"'{name}' already exists")
+        desc = _s(form, "description")
+        args += ["new", name] + ([desc] if desc else [])
+        if form.get("image"):
+            args += ["--image", _save_upload(form["image"], up_dir, "concept")]
+        elif not desc:
+            raise BadRequest("describe the character, or upload concept art")
+        style = _s(form, "style", maxlen=200)
+        if style:
+            args += ["--style", style]
+        opt("options", "--options", int, 1, 8)
+        opt("seed", "--seed", int, 0, 2 ** 31)
+        flag("force", "--force")
+        title = f"2D concept: {desc or name}"
+    elif step == "sprites":
+        args += ["sprites", name]
+        add = _s(form, "add", maxlen=300)
+        if add:
+            args += ["--add", add]
+            opt("frames", "--frames", int, 2, 8)
+            title = f"Sprites: {name} ({add[:60]})"
+        else:
+            sets = _csv(form, "sets", r"[a-z0-9-]{1,30}", "sets")
+            if sets:
+                args += ["--sets", ",".join(sets)]
+            only = _s(form, "only")
+            if only:
+                if not re.fullmatch(r"\d+(,\d+)*", only) or len(sets) != 1:
+                    raise BadRequest("to redraw frames, give one set and frame numbers like 2 or 1,3")
+                args += ["--only", only]
+            title = f"Sprites: {name} ({', '.join(sets) if sets else 'standard sets'}" + (f" frame {only})" if only else ")")
+        sprite_opts()
+        opt("tries", "--tries", int, 1, 4)
+        opt("seed", "--seed", int, 0, 2 ** 31)
+        flag("redraw", "--redraw")
+        flag("new_base", "--new-base")
+    elif step == "pack":
+        args += ["pack", name]
+        sprite_opts()
+        title = f"Sprite sizes: {name}"
+    elif step == "portrait":
+        args += ["portrait", name]
+        opt("outlines", "--outlines", int, 1, 5)
+        exprs = _csv(form, "expressions", r"[a-z0-9-]{1,30}", "expressions")
+        if exprs:
+            args += ["--expressions", ",".join(exprs)]
+        add = _s(form, "add", maxlen=200)
+        if add:
+            args += ["--add", add]
+        only = _csv(form, "only", r"[a-z0-9-]{1,30}", "expressions")
+        if only:
+            args += ["--only", ",".join(only)]
+        flag("new_base", "--new-base")
+        opt("seed", "--seed", int, 0, 2 ** 31)
+        title = f"Portrait: {name}" + (f" ({add[:60]})" if add else f" ({', '.join(only)})" if only else "")
+    else:
+        raise BadRequest("unknown 2D step")
+    return "make2d", args, title, f"2d/{name}"
 
 
 class Jobs:
@@ -592,7 +685,8 @@ def library():
                         "files": [f for f in files if not f.startswith(".")]})
         return res
     allitems = (items(OUT, "model") + items(os.path.join(OUT, "video"), "video") +
-                items(os.path.join(OUT, "sound"), "sound") + items(os.path.join(OUT, "story"), "story"))
+                items(os.path.join(OUT, "sound"), "sound") + items(os.path.join(OUT, "story"), "story") +
+                items(os.path.join(OUT, "2d"), "2d"))
     return sorted(allitems, key=lambda x: x["mtime"], reverse=True)
 
 
@@ -719,6 +813,53 @@ def story_info(name):
             "previous": [int(m.group(1)) for f in files if (m := re.fullmatch(r"key-(\d+)-prev\.png", f))],
             "videos": [f for f in files if f.endswith((".webm", ".ogv", ".mp4"))],
             "mtimes": {f: os.stat(os.path.join(d, f)).st_mtime for f in files}}
+
+
+def char_info(name):
+    """A 2D character (out/2d/<name>): concept options, sprite sets with their sizes, portrait."""
+    d = os.path.join(OUT, "2d", slug(name))
+    cp = os.path.join(d, "character.json")
+    if not os.path.exists(cp):
+        return None
+    c = json.load(open(cp))
+    files = sorted(os.listdir(d))
+    sets = {}
+    for s, info in [("idle-base", {"label": "Standing", "fps": 1, "frames": ["standing"]})] + list(c.get("sets", {}).items()):
+        sd = os.path.join(d, "sprites", s)
+        if not os.path.isdir(sd):
+            continue
+        hd = os.path.join(sd, "hd")
+        sets[s] = {"label": info.get("label", s), "fps": info.get("fps", 10), "frames": info.get("frames", []),
+                   "prompt": info.get("prompt"), "checks": info.get("checks", {}),
+                   "count": len([f for f in os.listdir(hd) if f.endswith(".png")]) if os.path.isdir(hd) else 0,
+                   "drawn": sorted(int(m.group(1)) for f in os.listdir(sd) if (m := re.fullmatch(r"raw-(\d+)\.png", f))),
+                   "sizes": sorted(int(x) for x in os.listdir(sd) if x.isdigit()),
+                   "mtime": round(os.stat(hd).st_mtime) if os.path.isdir(hd) else None}
+    pj = os.path.join(d, "portrait", "portrait.json")
+    portrait = json.load(open(pj)) if os.path.exists(pj) else None
+    if portrait:
+        portrait["mtime"] = round(os.stat(pj).st_mtime)
+    return {"name": c["name"], "character": c, "sets": sets, "portrait": portrait,
+            "concepts": [f for f in files if re.fullmatch(r"concept-option-\d+\.png", f)],
+            "mtimes": {f: round(os.stat(os.path.join(d, f)).st_mtime) for f in files}}
+
+
+def zip_2d(name, part):
+    """A zip of a 2D character's sprites, portrait or everything (the drawing intermediates left out)."""
+    d = os.path.join(OUT, "2d", slug(name))
+    roots = {"sprites": ["sprites"], "portrait": ["portrait"], "all": [""]}.get(part)
+    if not roots or not os.path.isdir(d):
+        raise BadRequest("nothing to zip")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for r in roots:
+            for root, _, fs in os.walk(os.path.join(d, r)):
+                for f in sorted(fs):
+                    if re.search(r"\.(tmp|try\d+\.png)$|-prev\.png$|^raw-", f):
+                        continue
+                    full = os.path.join(root, f)
+                    z.write(full, os.path.join(slug(name), os.path.relpath(full, d)))
+    return buf.getvalue()
 
 
 # ---------------------------------------------------------------- HTTP
@@ -896,6 +1037,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 info["active"].append({"id": j["id"], "title": j["title"], "status": j["status"],
                                        "started": j.get("started"), "created": j["created"], "frames": frames})
             return self.send(200, info)
+        m = re.fullmatch(r"/api/2d/([\w-]+)", path)
+        if m:
+            info = char_info(m.group(1))
+            if not info:
+                return self.send(404, {"error": "no such 2D character"})
+            info["active"] = [{"id": j["id"], "title": j["title"], "status": j["status"], "args": j["args"]}
+                              for j in self.server.jobs.list()
+                              if j["outdir"] == f"2d/{info['name']}" and j["status"] in ("queued", "running")]
+            return self.send(200, info)
+        m = re.fullmatch(r"/api/2d/([\w-]+)/zip", path)
+        if m:
+            part = qs.get("part", ["all"])[0]
+            data = zip_2d(m.group(1), part)
+            return self.send(200, data, "application/zip", {
+                "Content-Disposition": f'attachment; filename="{slug(m.group(1))}-{part}.zip"'})
         if path == "/api/local":
             return self.send(200, local_check())
         if path == "/api/settings":
@@ -1043,6 +1199,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             os.replace(p + ".tmp", p)
             self.server.jobs.publish({"type": "story", "name": slug(m.group(1))})
             return self.send(200, {"ok": True})
+        m = re.fullmatch(r"/api/2d/([\w-]+)/(pick|boxes|save|unsave)", path)
+        if m:
+            return self.post_2d(slug(m.group(1)), m.group(2), body)
         if path in ("/api/library/rename", "/api/library/delete"):
             item = library_item(body.get("path"))
             if self.server.jobs.busy(item["path"]):
@@ -1078,6 +1237,87 @@ class Handler(http.server.BaseHTTPRequestHandler):
             key = str(body.get("lemonade_key") or "").strip() or effective_key(cfg)
             return self.send(200, test_lemonade(url, key))
         self.send(404, {"error": "not found"})
+
+    def post_2d(self, name, act, body):
+        d = os.path.join(OUT, "2d", name)
+        if not os.path.exists(os.path.join(d, "character.json")):
+            return self.send(404, {"error": "no such 2D character"})
+        if self.server.jobs.busy(f"2d/{name}"):
+            raise BadRequest("a job is working on this character; wait for it first")
+        with _cfg_lock:
+            env = dict(os.environ, **lemonade_env(load_config()))
+
+        def run(*a):
+            r = subprocess.run(["python3", "-I", os.path.join(TOOLS, "make2d.py"), *a, name], cwd=ROOT, env=env,
+                               capture_output=True, text=True, timeout=120)
+            if r.returncode != 0:
+                raise BadRequest(((r.stderr or r.stdout).strip().splitlines() or ["failed"])[-1][:300])
+        if act == "pick":
+            try:
+                n = int(body.get("option"))
+            except (TypeError, ValueError):
+                raise BadRequest("option must be a number") from None
+            if not os.path.exists(os.path.join(d, f"concept-option-{n}.png")):
+                raise BadRequest("no such concept option")
+            r = subprocess.run(["python3", "-I", os.path.join(TOOLS, "make2d.py"), "pick", name, str(n)],
+                               cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
+            if r.returncode != 0:
+                raise BadRequest("couldn't pick that option")
+            self.server.jobs.publish({"type": "2d", "name": name})
+            return self.send(200, {"ok": True})
+        pj = os.path.join(d, "portrait", "portrait.json")
+        if not os.path.exists(pj):
+            raise BadRequest("no portrait yet")
+        p = json.load(open(pj))
+        W, H = p.get("size", [768, 1024])
+        if act == "boxes":   # move the eye/nose/mouth boxes of one outline (outline 1's also re-cut the parts)
+            try:
+                i = int(body.get("base"))
+                base = p["bases"][i]
+                boxes = {}
+                for k in ("eyes", "nose", "mouth"):
+                    x, y, w, h = (int(round(float(v))) for v in body["boxes"][k])
+                    if w < 4 or h < 4 or x < 0 or y < 0 or x + w > W or y + h > H:
+                        raise ValueError
+                    boxes[k] = [x, y, w, h]
+            except (TypeError, ValueError, KeyError, IndexError):
+                raise BadRequest("boxes must be [x, y, w, h] inside the portrait") from None
+            base["boxes"] = boxes
+            with open(pj + ".tmp", "w") as f:
+                json.dump(p, f, indent=1)
+            os.replace(pj + ".tmp", pj)
+            if i == 0:
+                run("cut")
+            self.server.jobs.publish({"type": "2d", "name": name})
+            return self.send(200, {"ok": True})
+        label = slug(body.get("label") or "", 40)
+        if not label:
+            raise BadRequest("name the expression, e.g. happy-blush")
+        if act == "unsave":
+            p["saved"] = [x for x in p.get("saved", []) if x.get("label") != label]
+            f = os.path.join(d, "portrait", "export", f"{label}.png")
+            if os.path.exists(f):
+                os.remove(f)
+        else:   # save: the composite the page drew, plus the choices that made it
+            png = str(body.get("png") or "")
+            m = re.fullmatch(r"data:image/png;base64,([A-Za-z0-9+/=]+)", png)
+            data = base64.b64decode(m.group(1)) if m else b""
+            if not data.startswith(b"\x89PNG\r\n\x1a\n") or len(data) > 20 * 1024 * 1024:
+                raise BadRequest("that isn't a PNG")
+            combo = body.get("combo") if isinstance(body.get("combo"), dict) else {}
+            combo = {k: v for k, v in combo.items() if k in ("base", "eyes", "nose", "mouth", "offsets")}
+            os.makedirs(os.path.join(d, "portrait", "export"), exist_ok=True)
+            out = os.path.join(d, "portrait", "export", f"{label}.png")
+            with open(out + ".tmp", "wb") as f:
+                f.write(data)
+            os.replace(out + ".tmp", out)
+            p["saved"] = [x for x in p.get("saved", []) if x.get("label") != label] + \
+                [{"label": label, "file": f"export/{label}.png", "combo": combo}]
+        with open(pj + ".tmp", "w") as f:
+            json.dump(p, f, indent=1)
+        os.replace(pj + ".tmp", pj)
+        self.server.jobs.publish({"type": "2d", "name": name})
+        return self.send(200, {"ok": True})
 
     def send_file(self, rel):
         p = safe_out_path(rel)

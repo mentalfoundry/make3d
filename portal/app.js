@@ -331,7 +331,7 @@ const pages = {
   async library(path) {
     if (path) return folderPage(path);
     const lib = await api("api/library");
-    const kinds = [["", "All"], ["model", "3D"], ["video", "Video"], ["sound", "Sound"], ["story", "Storyboards"]];
+    const kinds = [["", "All"], ["model", "3D"], ["video", "Video"], ["sound", "Sound"], ["story", "Storyboards"], ["2d", "2D"]];
     main.innerHTML = `<div class="row spread"><h2>Library</h2><select id="kind" style="width:auto">${kinds.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select></div>
       <div class="tiles" id="tiles"></div>`;
     const draw = () => {
@@ -347,10 +347,10 @@ const pages = {
   async settings() { settingsPage(); },
 };
 
-const ICON = { model: "◆", video: "▶", sound: "♪", story: "▦" };
-const KIND = { model: "3D", video: "Video", sound: "Sound", story: "Storyboard" };
+const ICON = { model: "◆", video: "▶", sound: "♪", story: "▦", "2d": "✦" };
+const KIND = { model: "3D", video: "Video", sound: "Sound", story: "Storyboard", "2d": "2D character" };
 function tile(x) {
-  const href = x.kind === "story" ? `#story/${encodeURIComponent(x.name)}` : `#library/${x.path}`;
+  const href = x.kind === "story" ? `#story/${encodeURIComponent(x.name)}` : x.kind === "2d" ? `#2d/${encodeURIComponent(x.name)}` : `#library/${x.path}`;
   const bg = x.thumb ? ` style="background-image:url('${outUrl(x.thumb)}')"` : "";
   return `<div class="tile"><a href="${href}"><div class="thumb"${bg}>${x.thumb ? "" : ICON[x.kind]}</div></a>
     <div class="cap"><a href="${href}"><b>${esc(x.name)}</b><span class="kind">${KIND[x.kind]} · ${fmtTime(x.mtime)}</span></a>

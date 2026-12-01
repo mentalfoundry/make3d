@@ -455,6 +455,60 @@ What works and what doesn't:
 - Each segment's sound is generated separately; joins are cross-faded and a music bed
   (`--music`) hides them further.
 
+## 2D characters: `make2d`
+
+Concept art, platformer sprite sets at classic sizes, and visual-novel portraits you build from
+interchangeable eyes, noses and mouths. Everything goes in `out/2d/<name>/`; in the portal it's
+the **2D** page.
+
+```sh
+make2d new hero "a young adventurer with spiky red hair and a green hooded tunic" --style anime
+make2d new hero --image my-concept.png      # or start from your own concept art
+make2d pick hero 3                          # use concept option 3 (the portal: "Use this")
+make2d sprites hero                         # running, sliding, jumping, landing, hit, taking damage
+make2d sprites hero --add "casting a fireball from both hands" --frames 4
+make2d sprites hero --sets run --only 2     # draw one frame again
+make2d pack hero --sizes 16,32,64 --look smooth   # re-make the sizes, no drawing
+make2d portrait hero                        # face outlines + eyes/nose/mouth per expression
+```
+
+**Concept art.** `--style` is `anime`, `pixel`, `cartoon`, `chibi`, `comic`, `painterly` or your own
+words; `--options` draws several (default 4) to pick from. With `--image` the vision model writes
+the description that the sprites and portrait are drawn from.
+
+**Sprites.** First a *sprite base*: the character from the side, facing right, standing. Each pose
+frame is then drawn by Flux from the base and the concept, checked by the vision model (same
+character, right pose, whole body, plain background; the weak ones are drawn again, `--tries`), and
+cut out. Every frame is scaled so the character has the same body area as the base, so a crouch or
+slide stays small instead of being blown up to full height, and set on a shared baseline. About a
+minute a frame; the six standard sets are 21 frames.
+
+- Sets: `run` (6 frames), `slide` (3), `jump` (4), `land` (3), `hit` (2: struck, recoil), `damage`
+  (3: knocked back, hurt, recovering), plus `attack` and `idle`. `--add "a prompt"` has the chat
+  model break any action into key poses (or `--frames N`) and draws them as a new set.
+- Sizes: square cells of 16, 24, 32, 48, 64, 96 and 128 px. The **pixel** look (default) gives every
+  frame at one size a shared palette (12 colours at 16–24 px up to 32 at 128) with hard edges, and a
+  1-pixel outline at 48 px and smaller (`--outline on|off`); **smooth** just scales down.
+- Per set and size: `sprites/<set>/<size>/01.png…`, `sheet.png` (a strip) and `anim.gif`; all
+  sets in `sprites/sheet-<size>.png` with `atlas-<size>.json` (rows, frame counts, fps, baseline).
+  `sprites/<set>/hd/` has the 512 px cut-outs.
+- Flux draws good single poses but not the in-between ones, so the run reads more as a stride than a
+  sprint. Redraw any frame that doesn't fit with its ↻ button.
+
+**Portraits.** A front-facing bust is drawn from the head and shoulders of the concept, then a few
+face-shape variants of it (`--outlines`, default 3), every expression (happy, laughing, sad, crying,
+angry, shocked, surprised, embarrassed, smug, worried, determined; `--add "winking"` for more) and
+three noses, each as an edit of the same bust. The edits are lined up with the bust, the eyes (with
+brows) and mouth are found where the expressions differ from it, and each is cut out as a
+feathered patch, colour-matched to the bust's skin. About 13 minutes.
+
+In the portal pick an outline, eyes, nose and mouth and the picture updates; drag (or the arrow
+keys) to move the part you last picked. If a part sits wrong, tick *Edit face boxes* and drag the
+boxes (corner to resize): on outline 1 that cuts the parts again. *Save* puts the picture in
+`portrait/export/<name>.png` and remembers the choices (click a saved one to load it); *Save every
+expression* does each expression's eyes and mouth on the chosen outline. *Download all* or the zip
+links give the sprites, the portrait or everything.
+
 ## Music and sound effects: `makesound`
 
 ```sh
@@ -628,6 +682,7 @@ If the service should keep running while you're logged out, run
 | `makevideo.py` | system Python | Prompt/image → video with sound via `sd-cli` (the `makevideo` command) |
 | `storyboard.py` | system Python | Idea → shot list → keyframes → stitched long video (the `storyboard` command) |
 | `charlora.py` | system Python (trains in `~/apps/lora-train`) | Character LoRAs: training photos, ai-toolkit training on FLUX.2 Klein base 4B, install into a storyboard |
+| `make2d.py` | project venv (re-runs itself there) | 2D characters: concept art, platformer sprite sets at classic sizes, visual-novel portrait parts |
 | `fluxcli.py` | system Python | Flux.2 Klein through sd-cli with LoRAs (Lemonade's image endpoint can't take one) |
 | `shots.py` | system Python | Shots mode for `storyboard`: shot-list planner, first frames with a location plate, animatic, per-shot takes ranked by the vision model, the join (automatic cut points, dissolves, J/L sound overlaps, colour matching, ambience) |
 | `makesound.py` | system Python | Music and sound effects via Lemonade (the `makesound` command) |

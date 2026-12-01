@@ -121,7 +121,8 @@ ln -sfn "$ROOT/bin/makesound" "$HOME/.local/bin/makesound"
 ln -sfn "$ROOT/bin/storyboard" "$HOME/.local/bin/storyboard"
 ln -sfn "$ROOT/bin/portal" "$HOME/.local/bin/portal"
 ln -sfn "$ROOT/bin/charlora" "$HOME/.local/bin/charlora"
-say "commands: make3d, art3d, makevideo, storyboard, makesound, portal, charlora -> ~/.local/bin"
+ln -sfn "$ROOT/bin/make2d" "$HOME/.local/bin/make2d"
+say "commands: make3d, art3d, makevideo, storyboard, makesound, portal, charlora, make2d -> ~/.local/bin"
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "  add ~/.local/bin to your PATH";; esac
 
 # 4b. Web portal service (optional)
