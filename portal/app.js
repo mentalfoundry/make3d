@@ -33,12 +33,58 @@ async function api(path, body) {
   return data;
 }
 
+// In-page dialogs instead of the browser's confirm/alert/prompt: those can be switched off per
+// site ("don't allow this site to prompt you again"), which made every delete silently do nothing.
+function uiDialog({ text, input = null, ok = "OK", cancel = "Cancel", danger = false }) {
+  return new Promise(resolve => {
+    const d = document.createElement("dialog");
+    d.className = "ui-dlg";
+    d.innerHTML = `<form method="dialog" class="stack"><p>${esc(text).replace(/\n/g, "<br>")}</p>
+      ${input != null ? `<input type="text" name="v" value="${esc(input)}" autocomplete="off">` : ""}
+      <div class="row" style="justify-content:flex-end">${cancel ? `<button type="button" value="no">${esc(cancel)}</button>` : ""}
+        <button type="submit" value="ok" class="${danger ? "primary danger-fill" : "primary"}">${esc(ok)}</button></div></form>`;
+    document.body.appendChild(d);
+    let done = false;
+    const finish = v => { if (done) return; done = true; d.close(); d.remove(); resolve(v); };
+    d.querySelector("form").onsubmit = e => { e.preventDefault(); finish(input != null ? d.querySelector("[name=v]").value : true); };
+    d.querySelector("[value=no]")?.addEventListener("click", () => finish(input != null ? null : false));
+    d.addEventListener("cancel", e => { e.preventDefault(); finish(input != null ? null : false); });   // Esc
+    d.addEventListener("click", e => { if (e.target === d) finish(input != null ? null : false); });  // backdrop
+    d.showModal();
+    const field = d.querySelector("[name=v]");
+    if (field) { field.focus(); field.select(); } else d.querySelector("[type=submit]").focus();
+  });
+}
+const ask = (text, o = {}) => uiDialog({ text, ...o });                       // -> true / false
+const askText = (text, value = "", o = {}) => uiDialog({ text, input: value, ...o });   // -> string / null
+const tell = text => uiDialog({ text, cancel: null });
+
 const fmtTime = t => t ? new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
 function fmtDur(s) {
   if (s == null) return "";
   s = Math.round(s);
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`;
 }
+// Time left, e.g. "about 12 min"; and the clock time it lands on
+function fmtLeft(s) {
+  if (s == null) return "";
+  if (s < 45) return "under a minute";
+  if (s < 3600) return `about ${Math.max(1, Math.round(s / 60))} min`;
+  return `about ${Math.floor(s / 3600)} h ${Math.round(s % 3600 / 60)} min`;
+}
+const fmtClock = s => new Date(Date.now() + s * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+// A running job's progress: bar, %, time left and what it's doing
+function etaHtml(e, compact) {
+  if (!e) return "";
+  const pct = e.f != null ? Math.round(e.f * 100) : null;
+  const left = e.left == null ? "time left unknown"
+    : e.left < 5 && e.f != null && e.f < 0.99 ? "finishing (taking longer than usual)"
+    : `${fmtLeft(e.left)} left`;
+  const guess = e.basis === "history" ? " (estimate)" : "";
+  return `<div class="eta${compact ? " compact" : ""}">${pct != null ? `<div class="bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${pct}%"></span></div>` : ""}
+    <div class="small"><b>${pct != null ? pct + "%" : ""}</b> ${esc(left)}${guess}${e.left != null && e.left >= 60 ? ` · done around ${fmtClock(e.left)}` : ""}${e.msg ? ` <span class="muted">· ${esc(e.msg)}</span>` : ""}</div></div>`;
+}
+
 const fmtSize = n => n < 1024 ? `${n} B` : n < 1 << 20 ? `${(n / 1024).toFixed(0)} KB` : n < 1 << 30 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(1)} GB`;
 
 // ------------------------------------------------------------------ forms
@@ -227,7 +273,7 @@ const pages = {
   },
 
   async image(from) {
-    const loras = await api("api/loras").catch(() => []);
+    const loras = await api("api/loras").catch(() => []);   // [{name, kind, trigger, ...}]
     toolPage({
       title: "Text to 2D", tool: "makeimage", extra: from ? { from } : {},
       intro: `Describe a picture and Flux draws it: scenes, props, backgrounds, posters, anything. About 30 seconds an image. Add reference images to copy a character, object or style from them, or to change one. For game characters with sprites and portraits, use <a href="#2d">Art to 2D</a>.`,
@@ -235,18 +281,37 @@ const pages = {
       fields: [
         F.area("prompt", "Prompt", { req: true, full: true,
           ph: from ? "the same scene at night, lanterns lit, keep everything else" : "a lighthouse on a cliff in a storm, waves crashing, dramatic sky",
-          help: `What to draw. Type < to put a 3D model from your library in the picture. With reference images, call them image 1, image 2…${loras.length ? " A character LoRA's name (e.g. " + esc(loras[0]) + ") draws that person." : ""}` }),
+          help: `What to draw. Type < to put a 3D model from your library in the picture. With reference images, call them image 1, image 2…${loras.length ? " With a character or object LoRA picked, write its name (e.g. " + esc(loras[0].name) + ") where it goes." : ""}` }),
         F.text("style", "Style", { ph: "watercolour / pixel art / 35mm photo", help: "Optional" }),
         F.sel("shape", "Shape", [["square", "Square 1024×1024"], ["portrait", "Portrait 832×1216"], ["landscape", "Landscape 1216×832"],
                                  ["wide", "Wide 1344×768"], ["tall", "Tall 768×1344"]]),
         F.num("count", "Images", { min: 1, max: 8, step: 1, ph: "4", value: 4 }),
+        ...(from ? [] : [F.sel("model", "Model", [["flux", "Flux.2 Klein (default)"], ["zimage", "Z-Image Turbo NSFW"], ["chroma", "Chroma1-HD Flash"]],
+          { help: "Flux: all-round, the only one for edits, references and LoRAs. Z-Image: photoreal, uncensored, about 1 min an image. Chroma: art styles, uncensored, slowest (about 2 min an image)" })]),
         F.text("name", "Name", { help: "Output folder (default: from the prompt). Re-using a name adds to that set" }),
-        ...(loras.length ? [F.sel("lora", "Character LoRA", [["", "none"], ...loras], { help: "Draws a trained person consistently (slower: renders on this machine)" })] : []),
+        ...(loras.length ? [F.sel("lora", "LoRA", [["", "none"], ...loras.map(l => [l.name, `${l.name} (${l.kind})`])], { help: "A trained character, object or style (see the LoRA tab). Each works only with the model it was trained for. Slower: renders on this machine" })] : []),
         F.files("images", from ? "More reference images" : "Reference images", { help: `Optional. Numbered image ${from ? 2 : 1}, ${from ? 3 : 2}… in file-name order` }),
         F.num("seed", "Seed", { min: 0, step: 1, ph: "random", help: "Set one to repeat a result" }),
       ],
     });
-    attachRefPicker($("#tool-form").elements.prompt);
+    const tf = $("#tool-form");
+    attachRefPicker(tf.elements.prompt);
+    // Z-Image and Chroma draw from text only: hide reference images. LoRAs: only those trained for
+    // the chosen model (Z-Image/Chroma have style and object LoRAs only; the server checks this too)
+    const msel = tf.elements.model, lsel = tf.elements.lora;
+    if (msel) {
+      const sync = () => {
+        const model = msel.value, flux = model === "flux";
+        if (tf.elements.images) { tf.elements.images.closest("label").hidden = !flux; if (!flux) tf.elements.images.value = ""; }
+        if (lsel) {
+          const fits = l => l.base === model && (flux || ["style", "object"].includes(l.kind));
+          [...lsel.options].forEach(o => { if (!o.value) return; const ok = fits(loras.find(l => l.name === o.value)); o.hidden = o.disabled = !ok; });
+          if (lsel.value && lsel.selectedOptions[0].disabled) lsel.value = "";
+          lsel.closest("label").hidden = !loras.some(fits);
+        }
+      };
+      msel.onchange = sync; msel.addEventListener("input", sync); sync();
+    }
   },
 
   async video(arg) {
@@ -338,17 +403,45 @@ const pages = {
       const jobs = await api("api/jobs");
       const body = jobs.length ? jobs.map(j => `<tr class="link" data-id="${esc(j.id)}">
           <td><span class="status ${j.status}">${j.status}</span></td>
-          <td class="title">${esc(j.title)}</td>
+          <td class="title">${esc(j.title)}${j.status === "running" ? etaHtml(j.eta, true)
+            : j.status === "queued" && j.eta?.left != null ? `<div class="small muted">takes ${fmtLeft(j.eta.left)} (estimate)</div>` : ""}</td>
           <td class="muted small">${fmtTime(j.created)}</td>
           <td class="muted small">${fmtDur((j.ended || (j.started && Date.now() / 1000)) - j.started)}</td></tr>`).join("")
         : `<tr><td colspan="4" class="muted">Nothing yet.</td></tr>`;
-      main.innerHTML = `<h2>Jobs</h2><p class="muted">One job runs at a time, the rest wait their turn. Jobs carry on if you close the page.</p>
-        <div class="card"><table class="jobs"><thead><tr><th>Status</th><th>Job</th><th>Started</th><th>Took</th></tr></thead><tbody>${body}</tbody></table></div>`;
+      const finished = jobs.filter(j => !["running", "queued"].includes(j.status)).length;
+      const active = jobs.filter(j => j.status === "running" || j.status === "queued");
+      const waiting = active.filter(j => j.status === "queued").length;
+      const known = active.every(j => j.eta?.left != null);
+      const left = active.reduce((t, j) => t + (j.eta?.left || 0), 0);
+      const summary = active.length ? `<div class="notice queue-sum"><b>${active.length - waiting} running${waiting ? `, ${waiting} waiting` : ""}</b>
+        · ${known ? `${fmtLeft(left)} left in total${left >= 60 ? ` · all done around <b>${fmtClock(left)}</b>` : ""}` : `${left ? `at least ${fmtLeft(left)} left` : "time left unknown"}`}</div>` : "";
+      main.innerHTML = `<div class="row spread"><h2 style="margin:0">Jobs</h2>
+          ${finished ? `<span class="row" style="gap:6px"><select id="clear-which" style="width:auto;margin:0" aria-label="which jobs to clear">
+            <option value="finished">All finished jobs</option><option value="failed">Failed and cancelled</option><option value="older">Finished over a week ago</option></select>
+            <button class="small" id="clear-go">Clear</button></span>` : ""}</div>
+        <p class="muted" style="margin-top:10px">One job runs at a time, the rest wait their turn. Jobs carry on if you close the page. Clearing removes jobs from this list with their logs; what they made stays in the <a href="#library">library</a>.</p>
+        ${summary}<div class="card"${summary ? ' style="margin-top:12px"' : ""}><table class="jobs"><thead><tr><th>Status</th><th>Job</th><th>Started</th><th>Took</th></tr></thead><tbody>${body}</tbody></table></div>`;
       main.querySelectorAll("tr.link").forEach(tr => tr.onclick = () => location.hash = `#jobs/${tr.dataset.id}`);
+      const go = $("#clear-go");
+      if (go) go.onclick = async () => {
+        const sel = $("#clear-which"), which = sel.value, label = sel.selectedOptions[0].textContent.toLowerCase();
+        const { count } = await api("api/jobs/clear", { which, dry_run: true });
+        if (!count) { tell(`No ${label} to clear.`); return; }
+        if (!await ask(`Remove ${count} job${count > 1 ? "s" : ""} (${label}) and their logs from the list?\n\nWhat they made stays in the library.`, { ok: "Remove", danger: true })) return;
+        await api("api/jobs/clear", { which });
+        draw(); updateBadge();
+      };
       return jobs.some(j => j.status === "running" || j.status === "queued");
     };
     await draw();
-    listen(ev => { if (ev.type === "job" || ev.type === "reconnect") draw(); });
+    listen(ev => { if (ev.type === "job" || ev.type === "jobs-removed" || ev.type === "reconnect") draw(); });
+    // progress moves between job events: refresh while something is active (not while a dialog
+    // or the clear menu is in use)
+    timers.push(setInterval(async () => {
+      if (document.activeElement?.id === "clear-which") return;
+      const jobs = await api("api/jobs").catch(() => []);
+      if (jobs.some(j => j.status === "running" || j.status === "queued")) draw();
+    }, 5000));
   },
 
   async library(path) {
@@ -395,16 +488,16 @@ function bindItemButtons(root, onDone) {
     const { act, path, name } = b.dataset;
     try {
       if (act === "rename") {
-        const n = prompt(`New name for "${name}" (letters, numbers, dashes):`, name);
+        const n = await askText(`New name for "${name}" (letters, numbers, dashes):`, name, { ok: "Rename" });
         if (!n || n.trim() === name) return;
         const r = await api("api/library/rename", { path, name: n });
         onDone(r.path, r.name);
       } else {
-        if (!confirm(`Move "${name}" and all its files to the trash?\nYou can restore it from your file manager's Trash on the portal machine.`)) return;
+        if (!await ask(`Move "${name}" and all its files to the trash?\nYou can restore it from your file manager's Trash on the portal machine.`, { ok: "Move to trash", danger: true })) return;
         await api("api/library/delete", { path });
         onDone(null);
       }
-    } catch (err) { alert(err.message); }
+    } catch (err) { tell(err.message); }
   });
 }
 
@@ -570,13 +663,21 @@ async function jobPage(id) {
     $("#job-head").innerHTML = `<div class="row spread"><h2 style="margin:0">${esc(j.title)}</h2>
         <div class="row"><span class="status ${j.status}">${j.status}${j.status === "failed" ? ` (exit ${j.code})` : ""}</span>
         <span class="muted small">${took}</span>
-        ${active ? `<button class="danger small" id="cancel">Cancel</button>` : `<button class="small" id="again">Run again</button>`}</div></div>
+        ${active ? `<button class="danger small" id="cancel">Cancel</button>` : `<button class="small" id="again">Run again</button><button class="small ghost" id="remove" title="Remove this job and its log from the list; its output stays in the library">Remove from list</button>`}</div></div>
+      ${j.status === "running" ? `<div style="margin-top:10px">${etaHtml(j.eta)}</div>`
+        : j.status === "queued" ? `<p class="small" style="margin-top:8px">Waiting for ${j.starts_in ? `about ${fmtLeft(j.starts_in).replace("about ", "")} (the jobs ahead of it)` : "the job ahead of it"}${j.eta?.left != null ? `, then takes ${fmtLeft(j.eta.left)}${j.starts_in != null ? ` · done around ${fmtClock((j.starts_in || 0) + j.eta.left)}` : ""}` : ""}.</p>` : ""}
       <p class="muted small" style="margin-top:8px">${esc(j.script)} ${esc(j.args.map(a => /\s/.test(a) ? `"${a}"` : a).join(" "))}</p>
       ${j.outdir.startsWith("story/") ? `<p><a href="#story/${esc(j.outdir.slice(6))}">Open the storyboard →</a></p>` : ""}`;
     const c = $("#cancel");
-    if (c) c.onclick = async () => { if (confirm("Stop this job?")) { await api(`api/jobs/${id}/cancel`, {}); tick(); } };
+    if (c) c.onclick = async () => { if (await ask("Stop this job?", { ok: "Stop it", cancel: "Keep running", danger: true })) { await api(`api/jobs/${id}/cancel`, {}); tick(); } };
     const again = $("#again");
     if (again) again.onclick = () => rerun(j);
+    const rm = $("#remove");
+    if (rm) rm.onclick = async () => {
+      if (!await ask("Remove this job and its log from the list? What it made stays in the library.", { ok: "Remove", danger: true })) return;
+      await api(`api/jobs/${id}/remove`, {});
+      location.hash = "#jobs";
+    };
     if (last !== j.status || (active && Date.now() % 20000 < 2600)) refreshOut(j);
     last = j.status;
     if (!active) clearTimers();
@@ -587,8 +688,8 @@ async function jobPage(id) {
 
 function rerun(j) {
   const hasUpload = /--(image|end-image|refs)\b/.test(j.args.join(" ")) || j.tool === "art3d";
-  if (hasUpload) { alert("This job used uploaded images. Start it again from its page and pick the files."); return; }
-  api(`api/run/${j.tool}`, j.form).then(nj => location.hash = `#jobs/${nj.id}`).catch(e => alert(e.message));
+  if (hasUpload) { tell("This job used uploaded images. Start it again from its page and pick the files."); return; }
+  api(`api/run/${j.tool}`, j.form).then(nj => location.hash = `#jobs/${nj.id}`).catch(e => tell(e.message));
 }
 
 async function updateBadge() {
@@ -804,9 +905,9 @@ async function storyPage(name) {
     } catch (e) { err.textContent = e.message; }
   });
   main.querySelectorAll(".undo").forEach(b => b.onclick = async () => {
-    try { await api(`api/story/${encodeURIComponent(name)}/undo/${b.dataset.i}`, {}); refresh(); } catch (e) { alert(e.message); }
+    try { await api(`api/story/${encodeURIComponent(name)}/undo/${b.dataset.i}`, {}); refresh(); } catch (e) { tell(e.message); }
   });
-  $("#redraw-all").onclick = () => confirm("Redraw every keyframe?") && run({ step: "frames" }).catch(e => alert(e.message));
+  $("#redraw-all").onclick = async () => (await ask("Redraw every keyframe?", { ok: "Redraw all" })) && run({ step: "frames" }).catch(e => tell(e.message));
   const rf = $("#render-form");
   rf.onsubmit = async e => {
     e.preventDefault(); $("#render-err").textContent = "";
@@ -821,7 +922,7 @@ async function storyPage(name) {
       const draft = b.dataset.tag === "draft";
       await api(`api/story/${encodeURIComponent(name)}/pick`, { shot: +b.dataset.i, take: +b.dataset.t, draft });
       await run({ step: "join", draft });
-    } catch (err) { b.disabled = false; alert(err.message); }
+    } catch (err) { b.disabled = false; tell(err.message); }
   });
   $("#save").onclick = async () => {
     $("#save-err").textContent = "";

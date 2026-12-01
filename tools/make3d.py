@@ -22,6 +22,7 @@ import argparse, os, re, shutil, subprocess, sys, time
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
 import lemon  # noqa: E402
+import progress  # noqa: E402
 from presets import PRESETS, DEFAULTS  # noqa: E402
 
 HOME3D = os.path.dirname(TOOLS)   # the repo root
@@ -102,6 +103,17 @@ def main():
     os.makedirs(out, exist_ok=True)
     t0 = time.time()
 
+    # Progress: each phase's share of the time, from typical runs on the development machine
+    makes_concept = not a.raw and not a.image
+    rig = not a.prop and not a.no_rig
+    res = a.resolution or (512 if a.prop else 1024)
+    secs = {"concept": 35 if makes_concept else 0, "trellis": 0 if a.raw else {512: 300, 1024: 330}.get(res, 600),
+            "game": 240, "rig": 150 if rig else 5, "preview": 20}
+    starts, acc = {}, 0
+    for k, v in secs.items():
+        starts[k], acc = acc, acc + v
+    phase = lambda k, msg: progress.report(starts[k] / acc, msg)
+
     # 1. Concept image
     if a.raw:
         pass
@@ -122,6 +134,7 @@ def main():
             make = lambda seed: lemon.edit_image(CHARACTER.format(desc=a.description), [tpl], size=size, seed=seed)[0]
         if a.options > 1:
             for i in range(a.options):
+                progress.report(i / a.options, f"concept option {i + 1} of {a.options}")
                 path = os.path.join(out, f"concept-option-{i + 1}.png")
                 open(path, "wb").write(make(a.seed + i))
                 print(f"  {path}")
@@ -129,6 +142,7 @@ def main():
                   + (" --prop" if a.prop else ""))
             return
         concept = os.path.join(out, "concept.png")
+        phase("concept", "drawing the concept")
         open(concept, "wb").write(make(a.seed))
         print(f"  {concept}")
 
@@ -140,12 +154,14 @@ def main():
             shutil.copy(a.raw, raw)
     else:
         log(f"3D: TRELLIS at resolution {a.resolution} (takes a few minutes)")
+        phase("trellis", "TRELLIS: image to 3D")
         t = time.time()
         open(raw, "wb").write(lemon.image_to_3d(concept, resolution=a.resolution, seed=a.seed))
         print(f"  {raw} ({time.time() - t:.0f}s)")
 
     # 3. Game-ready
     log("game-ready: scale, rebuild, reduce, bake textures")
+    phase("game", "game-ready: rebuild, reduce, bake")
     height = a.height or (1.0 if a.prop else 1.8)
     game_dir = os.path.join(out, "unrigged")
     blender("gameready.py", raw, game_dir, "--height", str(height), "--tris", str(a.tris),
@@ -155,6 +171,7 @@ def main():
     # 4. Rig
     if not a.prop and not a.no_rig:
         log("rig: skeleton, fingers and skin weights")
+        phase("rig", "rigging")
         blender("rig.py", final, out, "--name", name)
         final = os.path.join(out, f"{name}.glb")
     else:
@@ -163,6 +180,7 @@ def main():
         final = os.path.join(out, f"{name}.glb")
 
     # 5. Preview
+    phase("preview", "preview render")
     blender("preview.py", final, os.path.join(out, "preview.png"), "512")
     for f in os.listdir(out):
         if f.startswith("preview-") and f.endswith(".png"):

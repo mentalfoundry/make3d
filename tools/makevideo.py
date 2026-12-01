@@ -23,6 +23,7 @@ TOOLS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TOOLS)
 sys.path.insert(0, TOOLS)
 import lemon  # noqa: E402
+import progress  # noqa: E402
 
 MODELS = os.environ.get("LTX_MODELS", os.path.join(ROOT, "models", "ltx2"))
 LORA_DIR = os.environ.get("LTX_LORAS", os.path.join(MODELS, "loras"))
@@ -203,10 +204,11 @@ def render(prompt, raw, W, H, frames, fps=24, steps=8, seed=42, image=None, end_
     t = time.time()
     log_path = os.path.splitext(raw)[0] + ".log"
     with open(log_path, "w") as log:
-        r = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT)
-    if r.returncode != 0 or not os.path.exists(raw):
+        code = progress.run_sd(cmd, log)
+    if code != 0 or not os.path.exists(raw):
         tail = open(log_path, errors="replace").read()[-2500:]
-        raise RuntimeError(f"sd-cli failed (exit {r.returncode}). Last lines of {log_path}:\n{tail}")
+        raise RuntimeError(f"sd-cli failed (exit {code}). Last lines of {log_path}:\n{tail}")
+    progress.report(1)
     return time.time() - t
 
 
@@ -242,7 +244,8 @@ def main():
             ap.error("--refs draws the start frame, so it can't be used with --image")
         if not names:
             ap.error("--refs needs placeholders in the prompt, e.g. \"the <knight> draws his sword\"")
-        a.image = draw_start_frame(a.prompt, names, a.refs, out, a.size, a.seed)
+        with progress.part(0, 0.1, "drawing the start frame"):
+            a.image = draw_start_frame(a.prompt, names, a.refs, out, a.size, a.seed)
     if a.image and not a.size:
         a.size = size_like(a.image, 768 * 512)
     if a.draft:
@@ -258,9 +261,11 @@ def main():
     raw = os.path.join(out, f"{name}-raw.webm")
     print(f"== video: {W}x{H}, {frames} frames ({frames / a.fps:.1f} s at {a.fps} fps), "
           f"{a.steps} steps, {'no audio' if a.no_audio else 'with audio'}")
-    secs = render(plain, raw, W, H, frames, fps=a.fps, steps=a.steps, seed=a.seed,
-                  image=a.image, end_image=a.end_image, audio=not a.no_audio, negative=a.negative,
-                  loras=[(l.split(":")[0], float(l.split(":")[1]) if ":" in l else 1.0) for l in a.lora])
+    with progress.part(0.1 if a.refs else 0, 0.97, "rendering"):
+        secs = render(plain, raw, W, H, frames, fps=a.fps, steps=a.steps, seed=a.seed,
+                      image=a.image, end_image=a.end_image, audio=not a.no_audio, negative=a.negative,
+                      loras=[(l.split(":")[0], float(l.split(":")[1]) if ":" in l else 1.0) for l in a.lora])
+    progress.report(0.97, "encoding")
     print(f"  rendered in {secs / 60:.1f} min")
 
     has_audio = "audio" in subprocess.run(

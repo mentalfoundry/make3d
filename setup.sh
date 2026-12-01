@@ -2,6 +2,7 @@
 # One-time setup on a new Linux x86-64 machine. Safe to re-run.
 #   ./setup.sh            3D pipeline (make3d, art3d)
 #   ./setup.sh --video    also download the LTX-2.3 video models (~26 GB) for makevideo
+#   ./setup.sh --image-models   also download Z-Image Turbo NSFW and Chroma1-HD Flash (~22 GB) for makeimage
 #   ./setup.sh --portal   also install the web portal as a systemd user service
 #   (flags combine: ./setup.sh --video --portal)
 # Installs: portable Blender (unless BLENDER points at one), a Python venv built from
@@ -11,12 +12,13 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 BLENDER_VER=5.2.4
 BLENDER_SERIES=5.2
 APPS="${APPS:-$HOME/apps}"
-VIDEO=0; PORTAL=0
+VIDEO=0; PORTAL=0; IMAGES=0
 for a in "$@"; do
     case "$a" in
         --video) VIDEO=1 ;;
+        --image-models) IMAGES=1 ;;
         --portal) PORTAL=1 ;;
-        *) echo "unknown option $a (use --video and/or --portal)"; exit 1 ;;
+        *) echo "unknown option $a (use --video, --image-models and/or --portal)"; exit 1 ;;
     esac
 done
 
@@ -79,6 +81,21 @@ for m in "pose_landmarker/pose_landmarker_heavy/float16/latest/pose_landmarker_h
 done
 
 # 3b. Video models (optional)
+if [ "$IMAGES" = 1 ]; then
+    # makeimage --model zimage / chroma (Z-Image's text encoder is Lemonade's Qwen3-4B for Flux)
+    I="$ROOT/models/image"; mkdir -p "$I"
+    H=https://huggingface.co
+    for pair in "flux1-ae.safetensors $H/Comfy-Org/z_image_turbo/resolve/main/split_files/vae/ae.safetensors" \
+                "z_image_turbo_nsfw_v2-Q8_0.gguf $H/lesliemore/z-image-turbo-nsfw-v2-GGUF/resolve/main/z_image_nsfw_v2-Q8_0.gguf" \
+                "Chroma1-HD-Flash-Q8_0.gguf $H/silveroxides/Chroma1-Flash-GGUF/resolve/main/Chroma1-HD-Flash-Q8_0.gguf" \
+                "t5-v1_1-xxl-encoder-Q8_0.gguf $H/city96/t5-v1_1-xxl-encoder-gguf/resolve/main/t5-v1_1-xxl-encoder-Q8_0.gguf"; do
+        set -- $pair
+        [ -s "$I/$1" ] && continue
+        say "image model: $1"
+        curl -fL -C - --retry 5 --progress-bar -o "$I/$1.part" "$2" && mv "$I/$1.part" "$I/$1"
+    done
+fi
+
 if [ "$VIDEO" = 1 ]; then
     V="$ROOT/models/ltx2"; mkdir -p "$V"
     L=https://huggingface.co/unsloth/LTX-2.3-GGUF/resolve/main

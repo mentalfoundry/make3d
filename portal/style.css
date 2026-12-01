@@ -360,3 +360,45 @@ label.button-like:hover { border-color: var(--muted); }
 .ann-wait .spinner { border-color: var(--line); border-top-color: var(--accent); }
 .prefilled { outline: 2px solid var(--accent) !important; transition: outline-color 1s; }
 @media (max-width: 720px) { .ann-targets { grid-template-columns: 1fr; } }
+.jobs td:nth-child(3), .jobs td:nth-child(4) { white-space: nowrap; }
+.eta { display: flex; flex-direction: column; gap: 4px; }
+.eta.compact { margin-top: 6px; }
+.eta .bar { height: 8px; border-radius: 4px; background: var(--panel-2); border: 1px solid var(--line); overflow: hidden; max-width: 520px; }
+.eta .bar span { display: block; height: 100%; background: var(--accent); transition: width .6s; }
+.queue-sum { margin-top: 12px; }
+
+/* in-page dialogs (ask / askText / tell) */
+.ui-dlg { border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; width: min(440px, calc(100vw - 32px));
+  background: var(--panel); color: var(--text); box-shadow: 0 12px 40px rgba(0,0,0,.25); }
+.ui-dlg::backdrop { background: rgba(0,0,0,.45); }
+.ui-dlg p { margin: 0; overflow-wrap: anywhere; }
+button.danger-fill { background: var(--bad); border-color: var(--bad); color: #fff; }
+
+/* LoRAs */
+.warn-text { color: var(--warn); font-weight: 600; }
+code { font-size: .88em; padding: 1px 5px; border-radius: 4px; background: var(--panel-2); }
+.lora-cast { display: flex; flex-wrap: wrap; gap: 10px; }
+.lora-castm { display: flex; gap: 10px; align-items: center; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); min-width: 0; }
+.lora-castm img, .lora-castm .thumb-ph { width: 64px; height: 64px; object-fit: contain; background: #fff; border-radius: 6px; flex-shrink: 0; display: grid; place-items: center; }
+.lora-castm > div { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; min-width: 0; }
+.lora-drop { min-height: 110px; }
+.lora-drop.disabled { opacity: .5; pointer-events: none; }
+.lora-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; align-items: start; }
+.lora-pic { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--panel); min-width: 0; }
+.lora-pic.flagged { border-color: var(--bad); }
+.lora-img { position: relative; display: block; background: var(--panel-2); }
+.lora-img img { display: block; width: 100%; aspect-ratio: 1; object-fit: contain; }
+.lora-busy { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0,0,0,.35); }
+.lora-busy[hidden] { display: none; }
+.lora-pic textarea { border: 0; border-top: 1px solid var(--line); border-radius: 0; font-size: .82rem; min-height: 84px; resize: vertical; }
+.lora-pic-foot { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 4px 6px 4px 10px; border-top: 1px solid var(--line); min-height: 30px; }
+.lora-note { min-width: 0; overflow-wrap: anywhere; }
+.lora-checks { margin: 0; padding-left: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; font-size: .9rem; }
+.lora-samples { display: flex; gap: 12px; overflow-x: auto; padding-bottom: 4px; }
+.lora-samples figure { margin: 0; flex-shrink: 0; text-align: center; }
+.lora-samples figure > div { display: flex; gap: 4px; }
+.lora-samples img { height: 150px; border-radius: 6px; display: block; }
+.ann-pick button.sel { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent) inset; }
+@media (max-width: 720px) { .lora-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); } .lora-castm { width: 100%; } }
+#lr-train label.inline { flex-wrap: wrap; max-width: 100%; }
+#lr-train label.inline select { max-width: 100%; min-width: 0; }

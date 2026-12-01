@@ -18,6 +18,7 @@ import argparse, os, re, shutil, subprocess, sys, time
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
 import lemon  # noqa: E402
+import progress  # noqa: E402
 
 
 def main():
@@ -46,6 +47,7 @@ def main():
     kind = ("song" if lyrics else "music") if a.music else "sound effect"
     print(f"== {kind}: {model}, {seconds:g} s, {a.takes} take(s)")
     for i in range(a.takes):
+        progress.report(i / a.takes, f"take {i + 1} of {a.takes}")
         t = time.time()
         wav = os.path.join(out, f"{name}-{i + 1}.wav" if a.takes > 1 else f"{name}.wav")
         with open(wav, "wb") as f:

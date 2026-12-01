@@ -22,6 +22,7 @@ import argparse, json, os, re, shutil, subprocess, sys, time
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
 import lemon  # noqa: E402
+import progress  # noqa: E402
 from make3d import HANDS, STYLE, HOME3D, log  # noqa: E402
 
 VENV_PY = os.path.join(HOME3D, "venv", "bin", "python")
@@ -235,7 +236,9 @@ def main():
     size = "1024x1024" if "t-pose" in os.path.basename(tpl) else "640x1024"
     log(f"pose: redrawing your character onto the template ({a.options} candidates, ~1 min each)")
     results = []
+    pre = 1.0 if a.stop else 0.3   # the candidates' share; make3d does the rest
     for i in range(a.options):
+        progress.report(pre * (0.1 + 0.9 * i / a.options), f"pose candidate {i + 1} of {a.options}")
         path = os.path.join(out, f"pose-option-{i + 1}.png")
         prompt, images = PROMPT.format(desc=desc), [tpl, art]
         if a.face:
@@ -275,8 +278,10 @@ def main():
     # 4. The rest of the chain
     log(f"handing option {best[1]} to make3d ({(time.time() - t0) / 60:.1f} min so far)")
     sys.stdout.flush()
-    r = subprocess.run([sys.executable, "-I", os.path.join(TOOLS, "make3d.py"),
-                        "--image", best[2], "--name", name, "--seed", str(a.seed), *passthrough])
+    with progress.part(pre, 1.0):
+        r = subprocess.run([sys.executable, "-I", os.path.join(TOOLS, "make3d.py"),
+                            "--image", best[2], "--name", name, "--seed", str(a.seed), *passthrough],
+                           env=progress.child_env())
     if r.returncode == 0:
         print(f"  other candidates: {out}/pose-options.png  (rerun with make3d --image ... --name {name})")
     sys.exit(r.returncode)

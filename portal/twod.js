@@ -19,7 +19,7 @@ async function run2d(body, errEl) {
   try {
     const job = await api("api/run/make2d", body);
     location.hash = `#jobs/${job.id}`;
-  } catch (e) { if (errEl) errEl.textContent = e.message; else alert(e.message); }
+  } catch (e) { if (errEl) errEl.textContent = e.message; else tell(e.message); }
 }
 
 pages["2d"] = async function (name) {
@@ -113,19 +113,19 @@ async function charPage(name) {
   bindItemButtons(main, p => { location.hash = p ? `#2d/${p.split("/").pop()}` : "#2d"; });
   main.querySelectorAll("[data-pick]").forEach(b => b.onclick = async () => {
     try { await api(`api/2d/${encodeURIComponent(name)}/pick`, { option: +b.dataset.pick }); charPage(name); }
-    catch (e) { alert(e.message); }
+    catch (e) { tell(e.message); }
   });
   const sizeSel = $("#sp-size");
   if (sizeSel) sizeSel.onchange = () => { st.size = +sizeSel.value; charPage(name); };
   const bgSel = $("#sp-bg");
   if (bgSel) bgSel.onchange = () => { st.bg = bgSel.value; $("#sp-sets").className = `sprite-sets bg-${st.bg}`; };
   animateSprites(name, info, st.size);
-  main.querySelectorAll("[data-redo]").forEach(b => b.onclick = () => {
+  main.querySelectorAll("[data-redo]").forEach(b => b.onclick = async () => {
     const [set, frame] = b.dataset.redo.split(":");
-    if (confirm(`Draw frame ${frame} of "${set}" again?`)) run2d({ step: "sprites", name, sets: [set], only: frame });
+    if (await ask(`Draw frame ${frame} of "${set}" again?`, { ok: "Redraw" })) run2d({ step: "sprites", name, sets: [set], only: frame });
   });
-  main.querySelectorAll("[data-redoset]").forEach(b => b.onclick = () => {
-    if (confirm(`Draw every frame of "${b.dataset.redoset}" again?`)) run2d({ step: "sprites", name, sets: [b.dataset.redoset], redraw: true });
+  main.querySelectorAll("[data-redoset]").forEach(b => b.onclick = async () => {
+    if (await ask(`Draw every frame of "${b.dataset.redoset}" again?`, { ok: "Redraw all" })) run2d({ step: "sprites", name, sets: [b.dataset.redoset], redraw: true });
   });
   const spf = $("#sp-form");
   spf.onsubmit = e => {
@@ -252,9 +252,9 @@ function portraitSection(name, info, busy) {
     portraitBuilder(name, info);
   }
   const f = $("#pt-form");
-  f.onsubmit = e => {
+  f.onsubmit = async e => {
     e.preventDefault();
-    if (p && !confirm("Draw the whole portrait again? Saved expressions keep their images, but the parts are replaced.")) return;
+    if (p && !await ask("Draw the whole portrait again? Saved expressions keep their images, but the parts are replaced.", { ok: "Redraw" })) return;
     run2d({ step: "portrait", name, expressions: checked(f, "expressions"), new_base: !!p,
       ...(f.elements.outlines.value ? { outlines: f.elements.outlines.value } : {}) }, $("#pt-err"));
   };
@@ -408,8 +408,8 @@ function portraitBuilder(name, info) {
     mark(); draw();
   });
   main.querySelectorAll("[data-unsave]").forEach(b => b.onclick = async () => {
-    if (!confirm(`Delete the saved "${b.dataset.unsave}"?`)) return;
-    try { await api(`api/2d/${encodeURIComponent(name)}/unsave`, { label: b.dataset.unsave }); } catch (e) { alert(e.message); }
+    if (!await ask(`Delete the saved "${b.dataset.unsave}"?`, { ok: "Delete", danger: true })) return;
+    try { await api(`api/2d/${encodeURIComponent(name)}/unsave`, { label: b.dataset.unsave }); } catch (e) { tell(e.message); }
   });
   mark(); draw();
 }

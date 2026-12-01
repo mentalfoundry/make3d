@@ -298,58 +298,26 @@ strength 0.6 (`"camera_lora_weight"` in storyboard.json). Push-ins work without 
 it they stay centred. `--no-camera-lora` (or *No camera LoRA* in the portal) renders without
 it. `makevideo --lora NAME[:WEIGHT]` applies any LTX-2.3 LoRA from `models/ltx2/loras`.
 
-**Character LoRAs (`charlora`, optional).** A small add-on trained on one cast member so
-Flux draws the same person in every first frame:
+**Character LoRAs (optional).** A small add-on trained on one cast member so Flux draws the
+same person in every first frame. Make one from the portal's **LoRA** tab (*From a storyboard*)
+or with `charlora` (see [LoRAs](#loras-charlora)):
 
 ```sh
-charlora all gpu-handover devman1        # dataset (~25 min) + train (~3 h) + install
+charlora all gpu-handover devman1        # training pictures (~25 min) + train (~3 h) + install
 storyboard frames gpu-handover --only 1,8,12,14   # redraw that person's shots
 ```
 
-- `dataset` makes ~24 photos of the person from their sheet and their best film frame
-  (varied framing, angle, lighting, expression), each checked by the vision model, with
-  captions that leave out what should stick to the trigger word (face, hair, clothes).
-  Look through `~/apps/lora-train/data/<name>/` and delete any that aren't them.
-- `train` trains on FLUX.2 Klein **base** 4B with ai-toolkit (rank 16, 1250 steps).
-  It unloads Lemonade's models first; training uses ~22 GB of GPU memory and most of the RAM.
-  Measured: about 9 s a step, **3 h 10 min** for 1250 steps.
-  It leaves the desktop part of the GPU: 8 of the 40 compute units are kept free
-  (`HSA_CU_MASK`, about 3% slower) and memory is capped at 80%. With the whole GPU the
-  compositor could starve for long enough that amdgpu reset its rings and the screen
-  rendered badly until a reboot. Tune with `--reserve-cus N` and `--gpu-mem 0.8`.
-- `install` copies it to `models/flux2/loras/<name>.safetensors` and sets `lora`, `trigger`
-  and `lora_weight` on the cast entry. Shots with that person are then drawn by sd-cli on
-  Lemonade's own Flux files with the LoRA (`tools/fluxcli.py`); everything else stays on Lemonade.
+- Installing sets `lora`, `trigger` and `lora_weight` on the cast entry. Shots with that person
+  are then drawn by sd-cli on Lemonade's own Flux files with the LoRA (`tools/fluxcli.py`);
+  everything else stays on Lemonade.
 - **One LoRA person per shot.** A LoRA changes the whole picture, so when two people in a
   shot both have one, neither is applied: with both, techman2's silver hair turned up on
   devman1. Their reference sheets keep them apart in those shots.
-- **Strength:** the LoRA is trained on the base model and applied to the distilled one that
-  draws, so 1.0 is weak (at 750 steps it left off the glasses). 1.4 looks airbrushed, with
-  orange skin and haloed hair. Default 1.1.
 - **Result on "The GPU Handover":** the four redrawn shots matched each other a little more
   tightly (identical glasses, hair and face), but they were already close, because the
   character sheets and plates do most of the work. It looks a little glossier than without.
   Worth it for a recurring character, a cast that isn't holding together, or many films with
   the same person; not needed for every storyboard.
-
-One-time setup of the training environment (Python 3.12 + AMD's gfx1151 ROCm PyTorch, ~20 GB
-with the models; nothing system-wide):
-
-```sh
-mkdir -p ~/apps/uv && curl -sL https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-unknown-linux-gnu.tar.gz \
-  | tar xz -C ~/apps/uv --strip-components=1
-mkdir -p ~/apps/lora-train && cd ~/apps/lora-train
-~/apps/uv/uv venv --python 3.12 venv
-git clone https://github.com/ostris/ai-toolkit.git     # tested at c3e949f
-printf 'torch==2.11.0+rocm7.13.0\ntorchvision==0.26.0+rocm7.13.0\ntorchaudio==2.11.0+rocm7.13.0\ntorchcodec; sys_platform=="never"\nbitsandbytes; sys_platform=="never"\n' > overrides.txt
-~/apps/uv/uv pip install --python venv/bin/python -r ai-toolkit/requirements.txt --override overrides.txt \
-  --extra-index-url https://repo.amd.com/rocm/whl/gfx1151/ --index-strategy unsafe-best-match
-HF_HOME=$PWD/hf venv/bin/python -c "from huggingface_hub import hf_hub_download as d, snapshot_download as s; \
-  d('black-forest-labs/FLUX.2-klein-base-4B','flux-2-klein-base-4b.safetensors'); s('Qwen/Qwen3-4B'); s('ai-toolkit/flux2_vae')"
-```
-
-The overrides keep AMD's PyTorch (ai-toolkit's own pins would pull a CUDA build) and leave
-out bitsandbytes (CUDA only; the config uses plain AdamW) and torchcodec (video datasets only).
 
 Output in `out/story/<name>/`: `key-NN.png` (first frames), `storyboard.png`,
 `<name>-animatic.webm`, `shots-draft/` and `shots-full/` (every take), and
@@ -467,7 +435,21 @@ makeimage "a lighthouse on a cliff in a storm" --style watercolour --shape lands
 makeimage "make it daytime, keep everything else" --image out/images/tavern/tavern-01.png
 makeimage "the <knight> resting by a campfire" --refs ~/chars       # knight.png in ~/chars
 makeimage "devman1 giving a talk on stage" --lora devman1           # a character LoRA
+makeimage "a harbour at dusk" --lora inkwash --model chroma         # a style LoRA for Chroma
 ```
+
+Three models (`--model`, or *Model* in the portal):
+
+| Model | Good at | Notes |
+|---|---|---|
+| `flux` (default) | all-round; the only one for edits, reference images and character LoRAs | Flux.2 Klein 4B in Lemonade, ~30 s an image |
+| `zimage` | photoreal people and scenes, uncensored | Z-Image Turbo NSFW fine-tune via sd-cli, text only, ~1 min an image |
+| `chroma` | art styles (illustration, anime, painterly), uncensored | Chroma1-HD Flash via sd-cli, text only, ~2 min an image |
+
+`zimage` and `chroma` need `./setup.sh --image-models` (~22 GB in `models/image/`; Z-Image reuses
+the Qwen3-4B text encoder Lemonade already keeps for Flux). They never take reference images or
+character LoRAs, so they can't be pointed at a real person's likeness; they do take style and
+object LoRAs trained for them (see [LoRAs](#loras-charlora)).
 
 Reference images (`--image`, repeatable, and `<name>` pictures from `--refs`) turn the request
 into a Flux edit: it can copy a character, object or style from them or change one; call them
@@ -494,6 +476,144 @@ In the portal you can drop, paste (Ctrl+V) or pick a library image (every librar
 an *annotate* link), edit the result, copy it, send it to 2D, 3D, Video or Storyboard with the
 field filled in, or *Test it*: Text to 2D draws the description at the original's shape and shows
 the two side by side. It uses whichever chat model Settings has chosen (standard or uncensored).
+
+## LoRAs: `charlora`
+
+A LoRA is a small add-on that teaches an image model one **character**, **object** or
+**style**, so it draws it the same way every time. Train one from your own pictures or from a
+storyboard character, in the portal's **LoRA** tab or on the command line, with ai-toolkit. A
+LoRA works only with the model it was trained for (its *base*):
+
+| Base (`--base`) | Trained on | Drawn with | Kinds |
+|---|---|---|---|
+| `flux` (default) | FLUX.2 Klein base 4B | Flux.2 Klein 4B (sd-cli) | character, object, style |
+| `zimage` | Z-Image Turbo + Ostris's training adapter | Z-Image Turbo NSFW (sd-cli) | object, style |
+| `chroma` | Chroma1-HD | Chroma1-HD Flash (sd-cli) | object, style |
+
+**Characters are Flux only, and Z-Image/Chroma sets may not show real people.** Z-Image and
+Chroma here are uncensored, and a likeness LoRA on an uncensored model is how non-consensual
+explicit pictures of real people get made. The rule lives in one place, the POLICY section of
+`tools/loras.py` (`allowed_bases`, `check_base`, `check_use`), and is checked when a project is
+made, again at training and install (`lora.json` is a plain file), and before every drawing
+(`makeimage`, `imagemodels.generate`, the portal). A kind label alone proves nothing, so for
+Z-Image and Chroma `charlora train` also asks the vision model about every picture ("a real,
+photographic-looking person with the face visible?"; drawn, painted and stylised people don't
+count) and refuses the set if more than one does. An installed LoRA's base is the folder it's in
+(`models/flux2/loras/`, `models/image/loras/zimage/`, `.../chroma/`), not what its `.json` says,
+and a file in a Z-Image or Chroma folder without a `.json` is refused.
+
+```sh
+# from your own pictures
+charlora new mara --kind character --subject "a woman"      # or --kind object / style
+charlora new inkwash --kind style --base chroma             # for Chroma (or zimage): object/style only
+charlora add mara ~/Pictures/mara/*.jpg
+charlora caption mara                  # the vision model writes the captions (~6 s each)
+charlora train mara                    # ~3 h, then installs itself
+makeimage "mara reading a map in a forest" --lora mara
+
+# from a storyboard cast member (Flux draws ~24 training pictures from their sheet)
+charlora all gpu-handover devman1
+```
+
+**The training set** lives in `out/loras/<name>/data/`: each picture with a `.txt` caption.
+- *Character:* 15–40 pictures of the same person or creature, varied framing (close-ups to full
+  body), angle, expression, setting and light. One person per picture. If every picture has the
+  same background, the LoRA learns the background too. Only real people who have agreed to it.
+- *Object:* 15–30 pictures of the one thing from different sides, distances and places.
+- *Style:* 20–40 pictures in the style showing many different subjects, so it learns the look,
+  not the content. No text, signatures or borders.
+
+**Captions** are what makes a LoRA learn the right thing. Each caption describes what changes
+between pictures and leaves out what the LoRA should learn, which the trigger word (a made-up
+word like `mrx7`) then absorbs:
+- characters: `mrx7, a woman. Medium shot, three-quarter view to the left, arms crossed, slight
+  smile, rainy street at night, neon light.` (no face, hair, build; no clothes unless
+  `--clothes-vary`, set when the outfit changes between pictures)
+- objects: the viewpoint, placement, background and light, never its design
+- styles: only the content, ending `..., in mrx7 style.`, never the medium or technique
+
+The vision model fills in separate fields (framing, angle, pose, setting...) and the caption is
+built from them, leaving out the ones the LoRA should absorb: asked in free text not to describe
+clothes, it wrote "in a blue suit" every time. It also flags weak pictures (two people, a hidden
+face, text or a watermark, a collage). `--notes` (or *Caption settings* in the portal) passes
+guidance to every caption, e.g. "she always wears a red scarf: don't mention it".
+
+In the portal, pictures can be dropped, pasted or picked from the library; they're resized to
+2048 px at most with phone rotation applied, and captioned one by one as they arrive (a few
+seconds each, straight away, not in the job queue). Every caption can be edited (click away to
+save), rewritten, or the picture removed. Flagged pictures have a red border.
+
+**Training** (`charlora train`, *Start training*): rank 16, 1250 steps by default (750 is quicker,
+2000 more thorough), about 9 s a step: **~3 h 15 min** including test pictures. It unloads
+Lemonade's models first (Open WebUI is slow to answer meanwhile, and portal jobs queue behind it);
+training uses ~22 GB of GPU memory and most of the RAM. Under the portal service (which has a
+20 GB memory cap) the trainer runs in a systemd scope of its own.
+It leaves the desktop part of the GPU: 8 of the 40 compute units are kept free (`HSA_CU_MASK`,
+about 3% slower) and memory is capped at 80%. With the whole GPU the compositor could starve for
+long enough that amdgpu reset its rings and the screen rendered badly until a reboot. Tune with
+`--reserve-cus N` and `--gpu-mem 0.8`.
+
+**Install** happens at the end of training: `models/flux2/loras/<name>.safetensors` plus
+`<name>.json` (kind, trigger word, strength). Test pictures from every 250 steps are copied to
+`out/loras/<name>/samples/` and shown in the portal; if a late one looks overcooked,
+`charlora install NAME --checkpoint 1000` (or *Use an earlier save*) installs an earlier save.
+- **Strength:** the LoRA is trained on the base model and applied to the distilled one that
+  draws, so 1.0 is weak (at 750 steps it left off the glasses). 1.4 looks airbrushed, with
+  orange skin and haloed hair. Default 1.1 (`--weight`).
+- **Using it:** `makeimage --lora NAME` or the *LoRA* menu in 2D. For a character or object,
+  write its name in the prompt where it goes (the trigger word replaces it); a style is added as
+  "in <trigger> style". A Z-Image or Chroma LoRA needs that model: `makeimage ... --lora inkwash
+  --model chroma`; in 2D the LoRA menu lists only the LoRAs for the chosen model.
+
+Training sets made before projects existed (`~/apps/lora-train/data/<name>`) are copied into
+`out/loras/` the first time `charlora` or the portal runs.
+
+One-time setup of the training environment (Python 3.12 + AMD's gfx1151 ROCm PyTorch, ~20 GB
+with the models; nothing system-wide):
+
+```sh
+mkdir -p ~/apps/uv && curl -sL https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-unknown-linux-gnu.tar.gz \
+  | tar xz -C ~/apps/uv --strip-components=1
+mkdir -p ~/apps/lora-train && cd ~/apps/lora-train
+~/apps/uv/uv venv --python 3.12 venv
+git clone https://github.com/ostris/ai-toolkit.git     # tested at c3e949f
+printf 'torch==2.11.0+rocm7.13.0\ntorchvision==0.26.0+rocm7.13.0\ntorchaudio==2.11.0+rocm7.13.0\ntorchcodec; sys_platform=="never"\nbitsandbytes; sys_platform=="never"\n' > overrides.txt
+~/apps/uv/uv pip install --python venv/bin/python -r ai-toolkit/requirements.txt --override overrides.txt \
+  --extra-index-url https://repo.amd.com/rocm/whl/gfx1151/ --index-strategy unsafe-best-match
+HF_HOME=$PWD/hf venv/bin/python -c "from huggingface_hub import hf_hub_download as d, snapshot_download as s; \
+  d('black-forest-labs/FLUX.2-klein-base-4B','flux-2-klein-base-4b.safetensors'); s('Qwen/Qwen3-4B'); s('ai-toolkit/flux2_vae')"
+```
+
+For Z-Image and Chroma LoRAs (only style and object kinds), also, once:
+
+```sh
+cd ~/apps/lora-train && HF_HOME=$PWD/hf venv/bin/python -c "from huggingface_hub import hf_hub_download as d, snapshot_download as s
+d('ostris/zimage_turbo_training_adapter','zimage_turbo_training_adapter_v2.safetensors')
+s('Tongyi-MAI/Z-Image-Turbo', allow_patterns=['model_index.json','transformer/config.json','text_encoder/*','tokenizer/*','vae/*','scheduler/*'])
+s('ostris/Flex.1-alpha', allow_patterns=['model_index.json','text_encoder_2/*','tokenizer_2/*','vae/*','scheduler/*'])
+d('lodestones/Chroma1-HD','Chroma1-HD.safetensors')"
+```
+
+The first Z-Image training also fetches Comfy-Org's single-file bf16 transformer (12.3 GB) by
+itself; it loads that rather than Tongyi's fp32 shards, which is why only their config is listed.
+
+Measured (20–60 step test runs, 8 compute units reserved):
+
+| Base | Seconds a step | 1250 steps | System RAM peak |
+|---|---|---|---|
+| Flux.2 Klein base 4B | 9.1 | ~3 h 15 min | 22.9 GB |
+| Z-Image Turbo + adapter | 10.4 | ~3 h 45 min | 24.2 GB |
+| Chroma1-HD | 19.9 | ~7 h | 24.1 GB (loading) |
+
+Z-Image and Chroma don't cache latents first: ai-toolkit moves the diffusion model and text
+encoder into system RAM while it does, and Chroma (17.8 + 9.5 GB) ran out there. Each step
+encodes its picture with the VAE instead. These peaks come close to the ~30 GB of system RAM this
+machine has: don't run anything big alongside training. A Z-Image run that overlapped a large download was killed by the kernel's
+out-of-memory killer. Training now runs in its own systemd scope capped at total RAM minus 4 GB
+(`--keep-ram`), so if it runs out, training is what stops, not Lemonade.
+
+The overrides keep AMD's PyTorch (ai-toolkit's own pins would pull a CUDA build) and leave
+out bitsandbytes (CUDA only; the config uses plain AdamW) and torchcodec (video datasets only).
 
 ## 2D characters: `make2d`
 
@@ -721,10 +841,12 @@ If the service should keep running while you're logged out, run
 | `art3d.py` | system Python | Your art → posed concept → `make3d` (the `art3d` command) |
 | `makevideo.py` | system Python | Prompt/image → video with sound via `sd-cli` (the `makevideo` command) |
 | `storyboard.py` | system Python | Idea → shot list → keyframes → stitched long video (the `storyboard` command) |
-| `charlora.py` | system Python (trains in `~/apps/lora-train`) | Character LoRAs: training photos, ai-toolkit training on FLUX.2 Klein base 4B, install into a storyboard |
+| `charlora.py` | system Python (trains in `~/apps/lora-train`) | LoRAs (character, object, style): training sets from your pictures or a storyboard cast member, vision-model captions, ai-toolkit training on FLUX.2 Klein base 4B, install |
+| `loras.py` | system Python | LoRA projects (`out/loras/`) and installed LoRAs, shared by charlora, makeimage and the portal |
 | `make2d.py` | project venv (re-runs itself there) | 2D characters: concept art, platformer sprite sets at classic sizes, visual-novel portrait parts |
 | `makeimage.py` | system Python | Text (and reference images or a character LoRA) → pictures with Flux (the `makeimage` command) |
 | `annotate.py` | system Python | Image → prompt for 2D, 3D, character, video or style, with the vision model (the `annotate` command) |
+| `imagemodels.py` | system Python | Z-Image Turbo NSFW and Chroma1-HD Flash through sd-cli for `makeimage --model` |
 | `fluxcli.py` | system Python | Flux.2 Klein through sd-cli with LoRAs (Lemonade's image endpoint can't take one) |
 | `shots.py` | system Python | Shots mode for `storyboard`: shot-list planner, first frames with a location plate, animatic, per-shot takes ranked by the vision model, the join (automatic cut points, dissolves, J/L sound overlaps, colour matching, ambience) |
 | `makesound.py` | system Python | Music and sound effects via Lemonade (the `makesound` command) |

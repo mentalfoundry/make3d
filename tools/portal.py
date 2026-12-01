@@ -28,17 +28,17 @@ LEMONADE_KEY_FILE = os.path.expanduser("~/.config/lemonade/api-key")
 SESSION_DAYS = 30
 MAX_BODY = 200 * 1024 * 1024
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp")
-NAMED_DIRS = {"video", "sound", "story", "portal", "2d", "images"}   # out/<x> that are not 3D models
-LORA_DIR = os.path.join(ROOT, "models", "flux2", "loras")   # character LoRAs (charlora)
+NAMED_DIRS = {"video", "sound", "story", "portal", "2d", "images", "loras"}   # out/<x> that are not 3D models
 IMAGE_SHAPES = ("square", "portrait", "landscape", "wide", "tall")
 
 
-def flux_loras():
-    return sorted(os.path.splitext(f)[0] for f in os.listdir(LORA_DIR) if f.endswith(".safetensors")) \
-        if os.path.isdir(LORA_DIR) else []
-
 sys.path.insert(0, TOOLS)
 import lemon   # noqa: E402  (model names only; requests go through the configured URL)
+import loras   # noqa: E402  (LoRA projects and installed LoRAs; stdlib only)
+
+
+def flux_loras():
+    return [x["name"] for x in loras.installed_list()]
 from presets import PRESETS, DEFAULTS  # noqa: E402
 
 def chat_model(cfg):
@@ -158,6 +158,11 @@ def local_check():
         p = os.path.join(makevideo.MODELS, f)
         size = os.path.getsize(p) if os.path.isfile(p) else 0
         add(f, uses.get(key, "video"), size > 0, f"{size / 2**30:.1f} GB" if size else "", "./setup.sh --video")
+    import imagemodels
+    for key in ("zimage", "chroma"):
+        m, gone = imagemodels.MODELS[key], imagemodels.missing(key)
+        add(m["label"], "2D tab, optional model", not gone, "" if gone else "installed in models/image",
+            "./setup.sh --image-models")
     try:
         cli = makevideo.find_sd_cli()
     except SystemExit:
@@ -433,10 +438,24 @@ def build_job(tool, form, job_id):
         opt("count", "--count", int, 1, 8)
         opt("shape", "--shape", choices=list(IMAGE_SHAPES))
         opt("seed", "--seed", int, 0, 2 ** 31 - 9)
+        model = _s(form, "model") or "flux"
+        if model not in ("flux", "zimage", "chroma"):
+            raise BadRequest("unknown image model")
+        if model != "flux":
+            if form.get("from") or form.get("images") or placeholders(prompt):
+                raise BadRequest("Z-Image and Chroma draw from text only: reference images and <name> "
+                                 "references need Flux")
+            import imagemodels
+            if imagemodels.missing(model):
+                raise BadRequest(f"{imagemodels.MODELS[model]['label']} isn't installed yet "
+                                 "(./setup.sh --image-models)")
+            args += ["--model", model]
         lora = _s(form, "lora")
         if lora:
-            if lora not in flux_loras():
-                raise BadRequest("no such character LoRA")
+            try:   # POLICY (loras.py): its own base only; Z-Image/Chroma take style and object LoRAs only
+                loras.check_use(loras.installed(lora) if loras.NAME_RE.fullmatch(lora) else None, model)
+            except ValueError as e:
+                raise BadRequest(str(e)) from None
             args += ["--lora", lora]
         src = _s(form, "from")   # "Edit this": an image already in the library
         if src:
@@ -456,7 +475,79 @@ def build_job(tool, form, job_id):
             copy_library_refs(names, os.path.join(up_dir, "refs"))
             args += ["--refs", os.path.join(up_dir, "refs")]
         return "makeimage", args, f"Image: {prompt}", f"images/{name}"
+    if tool == "charlora":
+        return build_lora(form, args)
     raise BadRequest("unknown tool")
+
+
+def lora_project(name):
+    meta = loras.load(slug(name))
+    if not meta:
+        raise BadRequest("no such LoRA project")
+    return meta
+
+
+def build_lora(form, args):
+    """LoRA jobs: draw training pictures for a storyboard character, or train (and install)."""
+    step = _s(form, "step", required=True)
+    if step == "dataset":   # a storyboard cast member: the project is made here if it's new
+        st, who = slug(_s(form, "story", required=True)), _s(form, "character", required=True)
+        if not re.fullmatch(r"[\w-]{1,60}", who):
+            raise BadRequest("bad character name")
+        sbp = os.path.join(OUT, "story", st, "storyboard.json")
+        if not os.path.exists(sbp):
+            raise BadRequest("no such storyboard")
+        sb = json.load(open(sbp))
+        c = next((c for c in sb.get("cast") or [] if c.get("name") == who), None)
+        if not c:
+            raise BadRequest(f"{who} isn't in that storyboard's cast")
+        meta = loras.load(who)
+        if meta and (meta.get("source") or {}).get("story") != st:
+            raise BadRequest(f"there's already a LoRA project called {who}")
+        if not meta:
+            if not loras.NAME_RE.fullmatch(who):
+                raise BadRequest("this cast name can't be a LoRA name (use lower-case letters, digits, dashes)")
+            m = re.match(r"(?:the |a |an )?(man|woman|boy|girl)\b", c.get("tag", ""), re.I)
+            loras.create(who, "character", subject=f"a {m.group(1).lower()}" if m else "a person",
+                         source={"story": st, "character": who})
+        args += ["dataset", who]
+        return "charlora", args, f"LoRA pictures: {who} ({st})", f"loras/{who}"
+    if step == "caption":
+        meta = lora_project(_s(form, "name", required=True))
+        args += ["caption", meta["name"]]
+        flag = form.get("redo")
+        if flag:
+            args.append("--redo")
+        return "charlora", args, f"LoRA captions: {meta['name']}", f"loras/{meta['name']}"
+    if step == "train":
+        meta = lora_project(_s(form, "name", required=True))
+        ims = loras.images(meta["name"])
+        if len(ims) < 10:
+            raise BadRequest(f"{len(ims)} picture{'' if len(ims) == 1 else 's'}: at least 10 are needed (15-40 is best)")
+        missing = [i for i in ims if not loras.read_caption(meta["name"], i)]
+        if missing:
+            raise BadRequest(f"{len(missing)} picture(s) still need a caption")
+        steps = _num(form, "steps", int, 250, 4000) or 1250
+        try:   # POLICY (loras.py); charlora checks again, and refuses real people for Z-Image/Chroma
+            loras.check_base(meta["kind"], meta["base"])
+        except ValueError as e:
+            raise BadRequest(str(e)) from None
+        args += ["train", meta["name"], "--steps", str(steps), "--base", meta["base"]]
+        w = _num(form, "weight", float, 0.3, 2.0)
+        if w:
+            args += ["--weight", f"{w:g}"]
+        return "charlora", args, f"Train LoRA: {meta['name']} ({steps} steps)", f"loras/{meta['name']}"
+    if step == "install":
+        meta = lora_project(_s(form, "name", required=True))
+        args += ["install", meta["name"]]
+        cp = _num(form, "checkpoint", int, 1, 100000)
+        if cp:
+            args += ["--checkpoint", str(cp)]
+        w = _num(form, "weight", float, 0.3, 2.0)
+        if w:
+            args += ["--weight", f"{w:g}"]
+        return "charlora", args, f"Install LoRA: {meta['name']}" + (f" (step {cp})" if cp else ""), f"loras/{meta['name']}"
+    raise BadRequest("unknown LoRA step")
 
 
 def _csv(form, k, pattern, what, maxn=20):
@@ -550,6 +641,106 @@ def build_2d(form, up_dir, args, opt, flag):
     return "make2d", args, title, f"2d/{name}"
 
 
+# ---------------------------------------------------------------- time estimates
+# Seconds per unit of work when there's no history yet (development machine, Strix Halo).
+# The unit is what job_kind() scales by: images, seconds of video, takes, frames...
+DEFAULT_SECS = {"makeimage": 35, "makeimage:edit": 65, "makeimage:lora": 40, "makeimage:zimage": 62,
+                "makeimage:chroma": 122, "makevideo": 70,
+                "makevideo:draft": 40, "makesound": 120, "makesound:music": 30, "make3d": 750,
+                "make3d:prop": 650, "make3d:options": 35, "art3d": 700, "art3d:stop": 280,
+                "storyboard:new": 1800, "storyboard:frames": 110, "storyboard:render": 1800,
+                "storyboard:render:draft": 600, "storyboard:join": 20, "storyboard:join:draft": 15,
+                "make2d:new": 35, "make2d:sprites": 330, "make2d:portrait": 420, "make2d:pack": 20,
+                "charlora:dataset": 1500, "charlora:caption": 150, "charlora:train": 9.6, "charlora:train:zimage": 10.9,
+                "charlora:train:chroma": 20.5, "charlora:install": 5}
+
+
+def job_kind(j):
+    """(kind, size): jobs of a kind take about (seconds per unit) x size."""
+    a, t = j.get("args") or [], j["tool"]
+    val = lambda flag, d: next((a[i + 1] for i, x in enumerate(a[:-1]) if x == flag), d)
+    num = lambda flag, d: float(val(flag, d) or d) if re.fullmatch(r"[\d.]+", str(val(flag, d) or d)) else d
+    sub = a[0] if t in ("storyboard", "make2d", "charlora") and a else ""
+    kind, size = t + (":" + sub if sub else ""), 1.0
+    if t == "makeimage":
+        model = val("--model", "flux")
+        kind += (":" + model if model != "flux" else
+                 ":lora" if "--lora" in a else ":edit" if ("--image" in a or "--refs" in a) else "")
+        size = num("--count", 1)
+    elif t == "makevideo":
+        kind += ":draft" if "--draft" in a else ""
+        size = min(num("--seconds", 5), 2) if "--draft" in a else num("--seconds", 5)
+    elif t == "makesound":
+        kind += ":music" if "--music" in a else ""
+        size = num("--takes", 1)
+    elif t == "make3d":
+        if num("--options", 1) > 1:
+            kind, size = "make3d:options", num("--options", 1)
+        elif "--prop" in a:
+            kind += ":prop"
+    elif t == "art3d":
+        kind += ":stop" if "--stop" in a else ""
+    elif t == "storyboard":
+        kind += ":draft" if sub in ("render", "join") and "--draft" in a else ""
+        if sub == "frames":
+            only = val("--only", "")
+            size = len(only.split(",")) if only else 8
+    elif t == "charlora" and sub == "train":   # per step; about 10 min of loading and test pictures on top
+        kind += ":" + val("--base", "flux") if val("--base", "flux") != "flux" else ""
+        size = num("--steps", 1250) + 60
+    elif t == "make2d" and sub == "new":
+        size = 0 if "--image" in a else num("--options", 1)
+    return kind, max(size, 0.2)
+
+
+def secs_per_unit(jobs, kind):
+    """From the last finished jobs of this kind (median), leaning on the default while there are few."""
+    runs = sorted((j for j in jobs if j["status"] == "done" and j.get("started") and j.get("ended")
+                   and job_kind(j)[0] == kind), key=lambda j: j["ended"], reverse=True)[:9]
+    per = sorted((j["ended"] - j["started"]) / job_kind(j)[1] for j in runs)
+    default = DEFAULT_SECS.get(kind) or DEFAULT_SECS.get(kind.split(":")[0])
+    if not per:
+        return default
+    # renders skip cached shots, so short runs say little about a real one: use the upper end
+    med = per[(len(per) * 3) // 4] if kind.startswith("storyboard:render") else per[len(per) // 2]
+    return med if not default or len(per) >= 3 else (med * len(per) + default) / (len(per) + 1)
+
+
+def read_progress(jid):
+    try:
+        with open(os.path.join(JOBS_DIR, jid, "progress.json")) as f:
+            p = json.load(f)
+        return float(p["f"]), float(p["t"]), str(p.get("msg") or "")
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def job_eta(j, jobs, now=None):
+    """{f: fraction done or None, left: seconds left or None, total: expected seconds, msg, basis}."""
+    now = now or time.time()
+    kind, size = job_kind(j)
+    unit = secs_per_unit(jobs, kind)
+    hist = unit * size if unit else None
+    if j["status"] == "queued":
+        return {"f": 0, "left": round(hist) if hist else None, "total": round(hist) if hist else None,
+                "msg": "", "basis": "history" if hist else "none"}
+    if j["status"] != "running" or not j.get("started"):
+        return None
+    el = now - j["started"]
+    p = read_progress(j["id"])
+    if p and p[0] >= 0.01 and p[1] - j["started"] > 3:
+        f, at, msg = p
+        by_rate = (at - j["started"]) / f   # total, from the speed so far (as of the last report)
+        w = 1.0 if not hist else min(1.0, f * 2)   # trust the speed more as the job goes on
+        total = w * by_rate + (1 - w) * hist
+        return {"f": round(f, 3), "left": round(max(total - el, 0)), "total": round(total),
+                "msg": msg, "basis": "progress"}
+    if hist:
+        return {"f": round(min(el / hist, 0.95), 3) if not p else round(p[0], 3), "left": round(max(hist - el, 0)),
+                "total": round(hist), "msg": p[2] if p else "", "basis": "history"}
+    return {"f": p[0] if p else None, "left": None, "total": None, "msg": p[2] if p else "", "basis": "none"}
+
+
 class Jobs:
     def __init__(self):
         self.lock = threading.Lock()
@@ -633,6 +824,38 @@ class Jobs:
                     j["removed"] = new is None
                     self._save(j)
 
+    FINISHED = ("done", "failed", "cancelled", "interrupted")
+
+    def remove(self, ids):
+        """Forget finished jobs: their record, log and uploaded inputs. Outputs stay in the
+        library (every tool copies what it needs out of the upload folder). Queued and running
+        jobs are never removed. Returns how many went."""
+        gone = []
+        with self.lock:
+            for jid in ids:
+                j = self.jobs.get(jid)
+                if not j or j["status"] not in self.FINISHED or jid in self.procs:
+                    continue
+                del self.jobs[jid]
+                gone.append(jid)
+        for jid in gone:
+            for base in (JOBS_DIR, UPLOADS):
+                d = os.path.join(base, jid)
+                if re.fullmatch(r"[\w-]+", jid) and os.path.isdir(d):
+                    shutil.rmtree(d, ignore_errors=True)
+        if gone:
+            self.publish({"type": "jobs-removed", "ids": gone})
+        return len(gone)
+
+    def clearable(self, which, days=7):
+        """Ids of finished jobs to clear: 'finished' (all), 'failed' (failed, cancelled,
+        interrupted) or 'older' (finished more than `days` days ago)."""
+        cutoff = time.time() - days * 86400
+        with self.lock:
+            return [jid for jid, j in self.jobs.items() if j["status"] in self.FINISHED and (
+                which == "finished" or (which == "failed" and j["status"] != "done")
+                or (which == "older" and (j.get("ended") or j.get("created") or 0) < cutoff))]
+
     def cancel(self, jid):
         with self.lock:
             j = self.jobs.get(jid)
@@ -671,6 +894,13 @@ class Jobs:
             with _cfg_lock:
                 cfg = load_config()
             env = dict(os.environ, **lemonade_env(cfg))
+            prog = os.path.join(JOBS_DIR, jid, "progress.json")   # tools report % done here (progress.py)
+            try:
+                os.remove(prog)
+            except OSError:
+                pass
+            env["MAKE3D_PROGRESS"] = prog
+            env.pop("MAKE3D_PROGRESS_SPAN", None)
             # -u: unbuffered, so the log fills in as it goes (the launchers' -I would ignore
             # PYTHONUNBUFFERED)
             cmd = ["python3", "-I", "-u", os.path.join(TOOLS, j["script"] + ".py"), *j["args"]]
@@ -696,8 +926,13 @@ class Jobs:
 
     def list(self):
         with self.lock:
-            js = sorted(self.jobs.values(), key=lambda j: j["created"], reverse=True)
-            return [dict(j) for j in js[:200]]
+            every = [dict(j) for j in self.jobs.values()]
+        now = time.time()
+        js = sorted(every, key=lambda j: j["created"], reverse=True)[:200]
+        for j in js:
+            if j["status"] in ("queued", "running"):
+                j["eta"] = job_eta(j, every, now)
+        return js
 
     def get(self, jid):
         with self.lock:
@@ -910,6 +1145,91 @@ def char_info(name):
             "mtimes": {f: round(os.stat(os.path.join(d, f)).st_mtime) for f in files}}
 
 
+LORA_LOCKING = ("dataset", "train", "install")   # while these run, the training set can't change
+
+
+def lora_jobs(jobs, name):
+    return [j for j in jobs.list() if j["outdir"] == f"loras/{name}" and j["status"] in ("queued", "running")]
+
+
+def lora_info(name, jobs):
+    meta = loras.load(slug(name))
+    if not meta:
+        return None
+    n = meta["name"]
+    ims = []
+    for f in loras.images(n):
+        note = loras.read_note(n, f) or {}
+        ims.append({"file": f, "caption": loras.read_caption(n, f), "problem": note.get("problem") or "",
+                    "by": note.get("by"), "real_person": note.get("real_person"),
+                    "mtime": round(os.stat(os.path.join(loras.data_dir(n), f)).st_mtime)})
+    od = loras.output_dir(meta)
+    checkpoints = sorted(int(m.group(1)) for f in os.listdir(od)
+                         if (m := re.fullmatch(rf"{re.escape(loras.output_name(meta))}_(\d+)\.safetensors", f))) \
+        if os.path.isdir(od) else []
+    active = [{"id": j["id"], "title": j["title"], "status": j["status"], "step": (j["args"] or [""])[0],
+               "eta": j.get("eta")} for j in lora_jobs(jobs, n)]
+    src = meta.get("source") or {}
+    sheet = None
+    if src.get("story"):
+        sp = os.path.join("story", src["story"], "refs", f"{src['character']}.png")
+        sheet = sp if os.path.exists(os.path.join(OUT, sp)) else None
+    return {"meta": meta, "prefix": loras.prefix(meta), "images": ims, "installed": loras.installed(n),
+            "trained": os.path.exists(os.path.join(od, loras.output_name(meta) + ".safetensors")),
+            "base_label": loras.BASES[meta["base"]]["label"],
+            "lora_limit": None if meta["base"] in loras.CHARACTER_BASES else loras.lora_limit,
+            "checkpoints": checkpoints, "samples": [{"step": st, "file": f"loras/{n}/samples/{f}"}
+                                                    for st, f in loras.samples(n)],
+            "active": active, "locked": any(a["step"] in LORA_LOCKING for a in active),
+            "sheet": sheet, "secs_per_step": DEFAULT_SECS["charlora:train" + ("" if meta["base"] == "flux" else ":" + meta["base"])],
+            "train_ready": os.path.exists(os.path.join(loras.TRAIN, "venv", "bin", "python"))}
+
+
+def lora_overview(jobs):
+    """Every LoRA project, installed LoRAs, and storyboard cast members that could have one."""
+    projects = []
+    for m in loras.projects():
+        ims = loras.images(m["name"])
+        projects.append({"name": m["name"], "kind": m["kind"], "base": m["base"], "trigger": m["trigger"], "subject": m["subject"],
+                         "source": m.get("source"), "images": len(ims),
+                         "captioned": sum(1 for i in ims if loras.read_caption(m["name"], i)),
+                         "installed": bool(loras.installed(m["name"])),
+                         "busy": bool(lora_jobs(jobs, m["name"])),
+                         "thumb": f"loras/{m['name']}/data/{ims[0]}" if ims else None,
+                         "created": m.get("created")})
+    stories = []
+    sd = os.path.join(OUT, "story")
+    for st in sorted(os.listdir(sd)) if os.path.isdir(sd) else []:
+        try:
+            sb = json.load(open(os.path.join(sd, st, "storyboard.json")))
+        except (OSError, ValueError):
+            continue
+        cast = []
+        for c in sb.get("cast") or []:
+            who = str(c.get("name") or "")
+            sheet = os.path.join("story", st, "refs", f"{who}.png")
+            alone = sum(1 for i, k in enumerate(sb.get("keyframes") or [])
+                        if k.get("who") == [who] and os.path.exists(os.path.join(sd, st, f"key-{i:02d}.png")))
+            have = os.path.exists(os.path.join(OUT, sheet))
+            if not (have or alone):
+                continue
+            m = loras.load(who) if loras.NAME_RE.fullmatch(who) else None
+            cast.append({"name": who, "tag": c.get("tag", ""), "sheet": sheet if have else None,
+                         "project": bool(m) and (m.get("source") or {}).get("story") == st,
+                         "taken": (m.get("source") or {}).get("story") or "your pictures"
+                         if m and (m.get("source") or {}).get("story") != st else None,
+                         "valid": bool(loras.NAME_RE.fullmatch(who))})
+        if cast:
+            stories.append({"name": st, "title": sb.get("title") or st, "cast": cast})
+    import imagemodels
+    return {"projects": projects, "installed": loras.installed_list(), "stories": stories,
+            # POLICY (loras.py), for the form; the server enforces it whatever the page sends
+            "bases": {b: {"label": v["label"], "ready": not (b != "flux" and imagemodels.missing(b))}
+                      for b, v in loras.BASES.items()},
+            "allowed": {k: list(loras.allowed_bases(k)) for k in loras.KINDS},
+            "train_ready": os.path.exists(os.path.join(loras.TRAIN, "venv", "bin", "python"))}
+
+
 def zip_2d(name, part):
     """A zip of a 2D character's sprites, portrait or everything (the drawing intermediates left out)."""
     d = os.path.join(OUT, "2d", slug(name))
@@ -1078,6 +1398,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     text = f.read().decode(errors="replace")
             j["log"], j["log_size"] = text, size
             j["log_start"] = since
+            if j["status"] in ("queued", "running"):
+                with self.server.jobs.lock:
+                    every = [dict(x) for x in self.server.jobs.jobs.values()]
+                j["eta"] = job_eta(j, every)
+                # time until this job starts: what's running plus what's queued ahead of it
+                if j["status"] == "queued":
+                    ahead = [x for x in every if x["status"] == "running"
+                             or (x["status"] == "queued" and x["created"] < j["created"])]
+                    j["starts_in"] = sum((job_eta(x, every) or {}).get("left") or 0 for x in ahead)
             return self.send(200, j)
         if path == "/api/library":
             return self.send(200, library())
@@ -1086,7 +1415,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/templates":
             return self.send(200, templates())
         if path == "/api/loras":
-            return self.send(200, flux_loras())
+            return self.send(200, loras.installed_list())
         if path == "/api/presets":
             return self.send(200, {"presets": PRESETS, "defaults": DEFAULTS})
         m = re.fullmatch(r"/api/story/([\w-]+)", path)
@@ -1120,6 +1449,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             data = zip_2d(m.group(1), part)
             return self.send(200, data, "application/zip", {
                 "Content-Disposition": f'attachment; filename="{slug(m.group(1))}-{part}.zip"'})
+        if path == "/api/lora":
+            return self.send(200, lora_overview(self.server.jobs))
+        m = re.fullmatch(r"/api/lora/([\w-]+)", path)
+        if m:
+            info = lora_info(m.group(1), self.server.jobs)
+            return self.send(200, info) if info else self.send(404, {"error": "no such LoRA project"})
         if path == "/api/local":
             return self.send(200, local_check())
         if path == "/api/settings":
@@ -1157,6 +1492,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if m:
             j = self.server.jobs.cancel(m.group(1))
             return self.send(200, j) if j else self.send(404, {"error": "no such job"})
+        m = re.fullmatch(r"/api/jobs/([\w-]+)/remove", path)
+        if m:
+            if m.group(1) not in self.server.jobs.jobs:
+                return self.send(404, {"error": "no such job"})
+            if not self.server.jobs.remove([m.group(1)]):
+                raise BadRequest("only finished jobs can be removed")
+            return self.send(200, {"removed": 1})
+        if path == "/api/jobs/clear":   # {which: finished|failed|older, days, dry_run}
+            which = _s(body, "which")
+            if which not in ("finished", "failed", "older"):
+                raise BadRequest("which jobs: finished, failed or older")
+            days = _num(body, "days", float, 0, 3650) or 7
+            ids = self.server.jobs.clearable(which, days)
+            if body.get("dry_run"):
+                return self.send(200, {"count": len(ids)})
+            return self.send(200, {"removed": self.server.jobs.remove(ids)})
         m = re.fullmatch(r"/api/story/([\w-]+)/undo/(\d+)", path)
         if m:   # swap a keyframe with the version before its last redraw (again = redo)
             name, i = slug(m.group(1)), int(m.group(2))
@@ -1298,6 +1649,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             os.replace(p + ".tmp", p)
             self.server.jobs.publish({"type": "story", "name": slug(m.group(1))})
             return self.send(200, {"ok": True})
+        if path == "/api/lora":   # a new project for your own pictures
+            try:
+                meta = loras.create(slug(_s(body, "name", required=True)), _s(body, "kind", required=True),
+                                    _s(body, "subject", maxlen=80), _s(body, "trigger", maxlen=20).lower(),
+                                    not body.get("clothes_vary"), _s(body, "notes", maxlen=1000),
+                                    base=_s(body, "base") or "flux")   # create() enforces the POLICY
+            except ValueError as e:
+                raise BadRequest(str(e)) from None
+            self.server.jobs.publish({"type": "lora", "name": meta["name"]})
+            return self.send(200, meta)
+        m = re.fullmatch(r"/api/lora/([\w-]+)/(add|caption|recaption|remove|settings|delete)", path)
+        if m:
+            return self.post_lora(slug(m.group(1)), m.group(2), body)
         m = re.fullmatch(r"/api/2d/([\w-]+)/(pick|boxes|save|unsave)", path)
         if m:
             return self.post_2d(slug(m.group(1)), m.group(2), body)
@@ -1343,6 +1707,101 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.server._cfg = cfg
             return self.send(200, {"ok": True, "chat_model": chat_model(cfg)})
         self.send(404, {"error": "not found"})
+
+    def post_lora(self, name, act, body):
+        meta = loras.load(name)
+        if not meta:
+            return self.send(404, {"error": "no such LoRA project"})
+        active = lora_jobs(self.server.jobs, name)
+        if act != "caption" and any((j["args"] or [""])[0] in LORA_LOCKING for j in active) \
+                or act == "caption" and any((j["args"] or [""])[0] == "train" for j in active):
+            raise BadRequest("a job is drawing or training with this set; wait for it or cancel it first")
+        changed = lambda: self.server.jobs.publish({"type": "lora", "name": name})
+        def pick():
+            f = str(body.get("file", ""))
+            if f not in loras.images(name):
+                raise BadRequest("no such picture in the set")
+            return f
+        if act == "add":   # one picture per request: an upload, or one from the library
+            if len(loras.images(name)) >= 200:
+                raise BadRequest("200 pictures is plenty: remove some first")
+            stem = loras.next_stem(name)
+            if body.get("image"):
+                path = _save_upload(body["image"], loras.data_dir(name), stem)
+            else:
+                src = safe_out_path(_s(body, "from", required=True))
+                if not src or not os.path.isfile(src) or not src.lower().endswith(IMAGE_EXT):
+                    raise BadRequest("that image isn't in the library")
+                ext = os.path.splitext(src)[1].lower()
+                path = os.path.join(loras.data_dir(name), stem + (".jpg" if ext == ".jpeg" else ext))
+                os.makedirs(loras.data_dir(name), exist_ok=True)
+                shutil.copy(src, path)
+            if path.endswith(".jpeg"):
+                os.replace(path, path[:-5] + ".jpg")
+                path = path[:-5] + ".jpg"
+            changed()
+            return self.send(200, {"file": os.path.basename(path)})
+        if act == "caption":   # your own words for one picture
+            f = pick()
+            text = re.sub(r"\s+", " ", _s(body, "text", maxlen=1000))
+            if not text:
+                raise BadRequest("a caption can't be empty")
+            loras.write_caption(name, f, text, {**(loras.read_note(name, f) or {}), "by": "you"})
+            return self.send(200, {"ok": True, "has_trigger": loras.has_trigger(meta, text)})
+        if act == "recaption":   # the vision model, straight away (not queued): ~5 s
+            f = pick()
+            cmd = ["python3", "-I", os.path.join(TOOLS, "charlora.py"), "caption", name, "--only", f, "--redo", "--json"]
+            with _cfg_lock:
+                cfg = load_config()
+            try:
+                r = subprocess.run(cmd, cwd=ROOT, env=dict(os.environ, **lemonade_env(cfg)),
+                                   capture_output=True, text=True, timeout=240)
+            except subprocess.TimeoutExpired:
+                raise BadRequest("the vision model took too long; is Lemonade busy?") from None
+            try:
+                res = json.loads(r.stdout.strip().splitlines()[-1])[f]
+            except (ValueError, IndexError, KeyError):
+                err = (r.stderr.strip() or r.stdout.strip() or "captioning failed").splitlines()[-1]
+                raise BadRequest(err[:300]) from None
+            return self.send(200, res)
+        if act == "remove":
+            files = body.get("files") or []
+            have = set(loras.images(name))
+            if not isinstance(files, list) or not files or any(f not in have for f in files):
+                raise BadRequest("no such picture in the set")
+            for f in files:
+                loras.remove_image(name, f)
+            changed()
+            return self.send(200, {"removed": len(files)})
+        if act == "settings":
+            if "subject" in body and meta["kind"] != "style":
+                meta["subject"] = _s(body, "subject", maxlen=80) or loras.DEFAULT_SUBJECT[meta["kind"]]
+            if "notes" in body:
+                meta["notes"] = _s(body, "notes", maxlen=1000)
+            if "clothes_vary" in body and meta["kind"] == "character":
+                meta["outfit"] = not body.get("clothes_vary")
+            loras.save(meta)
+            trig = _s(body, "trigger", maxlen=20).lower()
+            if trig and trig != meta["trigger"]:
+                try:
+                    loras.set_trigger(meta, trig)
+                except ValueError as e:
+                    raise BadRequest(str(e)) from None
+            changed()
+            return self.send(200, meta)
+        if act == "delete":   # the project to the trash; the installed LoRA too if asked
+            if active:
+                raise BadRequest("a job is working on this; wait for it or cancel it first")
+            move_to_trash(loras.project_dir(name))
+            info = loras.installed(name)
+            if body.get("uninstall") and info:
+                for ext in (".safetensors", ".json"):
+                    f = os.path.join(info["dir"], name + ext)
+                    if os.path.exists(f):
+                        move_to_trash(f)
+            self.server.jobs.moved(f"loras/{name}", None)
+            changed()
+            return self.send(200, {"ok": True})
 
     def post_2d(self, name, act, body):
         d = os.path.join(OUT, "2d", name)

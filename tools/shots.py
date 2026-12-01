@@ -17,6 +17,7 @@ import hashlib, json, os, re, shutil, subprocess, time
 import fluxcli
 import lemon
 import makevideo
+import progress
 
 SIZES = ["wide", "medium", "close-up", "insert", "over-the-shoulder", "reaction"]
 SIZE_WORDS = {   # how each size reads in an image or video prompt
@@ -678,6 +679,23 @@ def dims(frame_path, draft):
     return tuple(int(v) for v in makevideo.size_like(frame_path(0), pixels).split("x"))
 
 
+def _renders_needed(sb, shots, seg_dir, W, H, fps, takes, only, base, reseed, frame_path):
+    """How many takes the render loop below will actually render (the rest are cached), so
+    progress counts real work. Mirrors the loop's checks."""
+    n = 0
+    for k, s in enumerate(shots):
+        keyed = video_prompt(sb, k) + "".join(f"<lora:{m}:{w:g}>" for m, w in camera_loras(sb, k))
+        have = len(take_files(seg_dir, k))
+        want = takes if (not only or k in only) else max(1, have)
+        need = round(s["seconds"] * fps) + 1
+        for t in range(want):
+            seed = base + 100 * k + t + reseed.get(str(k), 0)
+            clip = os.path.join(seg_dir, f"shot-{k:02d}-t{t}.webm")
+            if not (os.path.exists(clip) and _take_ok(clip + ".key", keyed, W, H, need, seed, frame_path(k))):
+                n += 1
+    return n
+
+
 def render(name, story_dir, frame_path, load, save, a, log):
     """Render every shot from its own first frame (takes ranked by the vision model), then
     join the chosen takes (see join)."""
@@ -704,6 +722,7 @@ def render(name, story_dir, frame_path, load, save, a, log):
     log(f"render ({tag}): {n} shots, {total:g} s, {W}x{H}, {takes} take(s) per shot")
     t0 = time.time()
     picks = {}
+    todo, done_n = _renders_needed(sb, shots, seg_dir, W, H, fps, takes, only, base, reseed, frame_path), 0
     for k, s in enumerate(shots):
         loras = camera_loras(sb, k)
         prompt = video_prompt(sb, k)
@@ -730,7 +749,10 @@ def render(name, story_dir, frame_path, load, save, a, log):
                 continue
             print(f"{label} take {t + 1}/{want}: rendering...", end="", flush=True)
             raw = os.path.join(seg_dir, f"shot-{k:02d}-t{t}-raw.webm")
-            secs = makevideo.render(prompt, raw, W, H, frames, fps=fps, seed=seed, image=frame_path(k), loras=loras)
+            with progress.part(0.9 * done_n / max(todo, 1), 0.9 * (done_n + 1) / max(todo, 1),
+                               f"shot {k + 1}/{n}, take {t + 1}"):
+                secs = makevideo.render(prompt, raw, W, H, frames, fps=fps, seed=seed, image=frame_path(k), loras=loras)
+            done_n += 1
             # browsers can't play the PCM audio sd-cli writes: keep VP8, make Opus
             ok = subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", raw,
                                  "-c:v", "copy", "-c:a", "libopus", "-b:a", "160k", clip]).returncode == 0
@@ -779,6 +801,7 @@ def render(name, story_dir, frame_path, load, save, a, log):
     cur["mix"] = {"music": a.music or "", "music_db": a.music_db, "ambience": not a.no_ambience,
                   "ambience_db": a.ambience_db}
     save(name, cur)
+    progress.report(0.9, "choosing takes and joining the shots")
     join(name, cur, story_dir, frame_path, a.draft, log, fps=fps)
     log(f"done: {total:.0f} s of video, {n} shots, in {(time.time() - t0) / 60:.1f} min")
 

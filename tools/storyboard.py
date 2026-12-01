@@ -47,6 +47,7 @@ import lemon  # noqa: E402
 import makevideo  # noqa: E402
 import ltx_dgl  # noqa: E402
 import shots  # noqa: E402
+import progress  # noqa: E402
 
 FRAME_SIZE = "1152x768"   # Flux keyframes (3:2); video is rendered at the same shape
 PLAN = """You are a film storyboard artist. Plan a short continuous video of this idea:
@@ -221,9 +222,11 @@ def draw_frames(name, sb, only=None, seed=None, tries=3, note="", adjust=False):
     if is_shots(sb) and not adjust and shots.ensure_location(sb):   # older plans: add the set facts
         shots.normalise(sb)
         save(name, sb)
+    todo = [i for i in range(len(sb["keyframes"])) if not only or i in only]
     for i in range(len(sb["keyframes"])):
         if only and i not in only:
             continue
+        progress.report(0.95 * todo.index(i) / len(todo), f"{'shot' if is_shots(sb) else 'keyframe'} {i}: drawing")
         t, best = time.time(), None
         if only and os.path.exists(frame_path(name, i)):   # keep the old one for undo / adjust
             shutil.copy(frame_path(name, i), prev_path(name, i))
@@ -360,7 +363,8 @@ def cmd_new(a):
     for kf in kfs:
         print(f"  t={kf['t']:>4g}s  {kf['image']}")
     log(f"keyframes: drawing {n + 1} with Flux (~40-70 s each)")
-    draw_frames(a.name, sb, tries=a.tries)
+    with progress.part(0.08, 1, "drawing keyframes"):
+        draw_frames(a.name, sb, tries=a.tries)
     print(f"\nCheck the sheet, edit {out}/storyboard.json if needed, then:\n"
           f"  storyboard frames {a.name} --only N     # redraw a keyframe\n"
           f"  storyboard render {a.name} --draft      # quick motion check\n"
@@ -390,7 +394,8 @@ def new_shots(a, out):
         print(f"  {i:>2} {s['t']:>5g}s {s['seconds']:>3g}s  {s['size']:<17} {s['camera']:<18} "
               f"[{', '.join(s['who'])}] {s['action']}{line}")
     log(f"first frames: drawing {len(sb['keyframes'])} with Flux (~40-70 s each, more if redrawn)")
-    draw_frames(a.name, sb, tries=a.tries)
+    with progress.part(0.08, 1, "drawing first frames"):
+        draw_frames(a.name, sb, tries=a.tries)
     print(f"\nWatch {out}/{a.name}-animatic.webm for pacing, edit storyboard.json if needed, then:\n"
           f"  storyboard frames {a.name} --only N     # redraw a shot's first frame\n"
           f"  storyboard render {a.name} --draft      # quick check, one take per shot\n"
@@ -494,16 +499,17 @@ def cmd_render(a):
             prev_key = key
             continue
         print(f"{label}: rendering...", end="", flush=True)
-        if not continuous:
-            secs = makevideo.render(prompt, raw, W, H, frames, fps=fps, seed=seed, image=start, end_image=end)
-        elif k == 0:
-            secs = ltx_dgl.render(raw, prompt, W, H, frames, fps=fps, seed=seed, start_image=start,
-                                  end_image=end, end_strength=a.end_strength)
-        else:
-            prev = os.path.join(seg_dir, f"seg-{k - 1:02d}.{ext}")
-            ctx = ltx_dgl.last_frames_as_png(prev, ctx_n, os.path.join(seg_dir, "context"))
-            secs = ltx_dgl.render(raw, prompt, W, H, seg_frames, fps=fps, seed=seed, context_pngs=ctx,
-                                  end_image=end, end_strength=a.end_strength)
+        with progress.part(0.92 * k / n, 0.92 * (k + 1) / n, f"segment {k + 1}/{n}"):
+            if not continuous:
+                secs = makevideo.render(prompt, raw, W, H, frames, fps=fps, seed=seed, image=start, end_image=end)
+            elif k == 0:
+                secs = ltx_dgl.render(raw, prompt, W, H, frames, fps=fps, seed=seed, start_image=start,
+                                      end_image=end, end_strength=a.end_strength)
+            else:
+                prev = os.path.join(seg_dir, f"seg-{k - 1:02d}.{ext}")
+                ctx = ltx_dgl.last_frames_as_png(prev, ctx_n, os.path.join(seg_dir, "context"))
+                secs = ltx_dgl.render(raw, prompt, W, H, seg_frames, fps=fps, seed=seed, context_pngs=ctx,
+                                      end_image=end, end_strength=a.end_strength)
         open(stamp, "w").write(key)
         prev_key = key
         print(f" {secs / 60:.1f} min")

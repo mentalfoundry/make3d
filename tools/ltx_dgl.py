@@ -12,6 +12,7 @@ copy is older. Set SD_CLI_DGL, or it uses the newest ~/apps/sd-cpp-master-*/sd-c
 import glob, os, re, subprocess, tempfile, time
 
 import makevideo   # model paths, make_room()
+import progress
 
 CONTEXT_FRAMES = 17   # frames carried over from the previous segment (8k+1: 3 latent frames)
 
@@ -180,8 +181,9 @@ def render(out_avi, prompt, W, H, frames, fps=24, steps=8, seed=42, start_image=
     t = time.time()
     log_path = os.path.splitext(out_avi)[0] + ".log"
     with open(log_path, "w") as log:
-        r = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, env=_env(cli))
-    if r.returncode != 0 or (not check_only and not os.path.exists(out_avi)):
+        code = progress.run_sd(cmd, log, env=_env(cli))
+    if code != 0 or (not check_only and not os.path.exists(out_avi)):
         tail = open(log_path, errors="replace").read()[-2500:]
-        raise RuntimeError(f"sd-cli (DGL) failed (exit {r.returncode}). Last lines of {log_path}:\n{tail}")
+        raise RuntimeError(f"sd-cli (DGL) failed (exit {code}). Last lines of {log_path}:\n{tail}")
+    progress.report(1)
     return time.time() - t

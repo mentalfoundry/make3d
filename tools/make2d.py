@@ -44,6 +44,7 @@ except ImportError:
 
 sys.path.insert(0, TOOLS)
 import lemon  # noqa: E402
+import progress  # noqa: E402
 
 OUT = os.path.join(ROOT, "out", "2d")
 
@@ -231,6 +232,7 @@ def cmd_new(a):
     print(f"== drawing {a.options} concept option(s)")
     for k in range(1, a.options + 1):
         t = time.time()
+        progress.report((k - 1) / a.options, f"concept option {k} of {a.options}")
         png = lemon.generate_image(prompt, size="768x1024", seed=a.seed + k - 1)[0]
         write_png(os.path.join(d, f"concept-option-{k}.png"), png)
         print(f"  concept-option-{k}.png  ({time.time() - t:.0f}s)", flush=True)
@@ -412,6 +414,10 @@ def cmd_sprites(a):
     base = sprite_base(c, a, force=a.new_base)
     concept = os.path.join(d, "concept.png")
     only = {int(v) for v in a.only.split(",")} if a.only else None
+    # progress counts the frames that will really be drawn (drawn ones are kept)
+    todo = [(s, i) for s in wanted for i in range(1, len(c["sets"][s]["frames"]) + 1)
+            if (only and i in only) or (not only and (a.redraw or not os.path.exists(
+                os.path.join(d, "sprites", s, f"raw-{i:02d}.png"))))]
     for si, s in enumerate(wanted):
         info = c["sets"][s]
         print(f"== {info['label']} ({s}): {len(info['frames'])} frames", flush=True)
@@ -428,6 +434,8 @@ def cmd_sprites(a):
             if os.path.exists(out):
                 shutil.copy(out, os.path.join(sdir, f"raw-{i:02d}-prev.png"))
             print(f"  frame {i}: {pose[:90]}", flush=True)
+            if (s, i) in todo:
+                progress.report(0.95 * todo.index((s, i)) / len(todo), f"{info['label']}: frame {i}")
             checks[str(i)] = draw_sprite(c, pose, [base, concept], out,
                                          a.seed + 1000 * (si + 1) + 37 * i, a.tries, concept)
             save(c)
@@ -829,6 +837,7 @@ def cmd_portrait(a):
     todo = [e for e in p["expressions"] if only is None or e in only]
     print(f"== {len(todo)} expression(s)", flush=True)
     for i, e in enumerate(todo):
+        progress.report(0.15 + 0.65 * i / max(len(todo), 1), f"expression {e}")
         f = os.path.join(d, f"expr-{e}.png")
         t = time.time()
         write_png(f, lemon.edit_image(f"Change only the facial expression to {EXPRESSIONS[e]}. {KEEP}", [base1],
