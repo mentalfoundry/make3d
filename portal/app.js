@@ -195,7 +195,7 @@ const pages = {
       fields: [
         ...(from ? [] : [F.file("art", "Image")]),
         F.sel("mode", "What is it?", MODES, { value: mode, full: true }),
-        F.text("name", "Name", { help: from ? `Default: ${from.split("/")[0]}` : "Default: from the file name" }),
+        F.text("name", "Name", { help: from ? `Default: ${from.startsWith("images/") ? from.split("/")[1] : from.split("/")[0]}` : "Default: from the file name" }),
         F.sel("preset", "Asset type", [], { help: "Sets triangles, textures and detail", note: true }),
         F.num("height", "Height (m)", { min: 0.05, max: 50, ph: "1.8 / 1.0" }),
         F.sel("pose", "Pose", [["a", "A-pose (recommended)"], ["t", "T-pose"]]),
@@ -224,6 +224,29 @@ const pages = {
     form.elements.mode.addEventListener("change", sync);
     sync();
     presetHints(form);
+  },
+
+  async image(from) {
+    const loras = await api("api/loras").catch(() => []);
+    toolPage({
+      title: "Text to 2D", tool: "makeimage", extra: from ? { from } : {},
+      intro: `Describe a picture and Flux draws it: scenes, props, backgrounds, posters, anything. About 30 seconds an image. Add reference images to copy a character, object or style from them, or to change one. For game characters with sprites and portraits, use <a href="#2d">Art to 2D</a>.`,
+      note: from ? `Editing <b>${esc(from)}</b> from the library: it's image 1. Say what to change, e.g. "make it night, keep everything else". <a href="#image">Start a new picture instead</a><br><img src="${outUrl(from)}" alt="" style="max-height:220px;margin-top:8px;border-radius:6px">` : "",
+      fields: [
+        F.area("prompt", "Prompt", { req: true, full: true,
+          ph: from ? "the same scene at night, lanterns lit, keep everything else" : "a lighthouse on a cliff in a storm, waves crashing, dramatic sky",
+          help: `What to draw. Type < to put a 3D model from your library in the picture. With reference images, call them image 1, image 2…${loras.length ? " A character LoRA's name (e.g. " + esc(loras[0]) + ") draws that person." : ""}` }),
+        F.text("style", "Style", { ph: "watercolour / pixel art / 35mm photo", help: "Optional" }),
+        F.sel("shape", "Shape", [["square", "Square 1024×1024"], ["portrait", "Portrait 832×1216"], ["landscape", "Landscape 1216×832"],
+                                 ["wide", "Wide 1344×768"], ["tall", "Tall 768×1344"]]),
+        F.num("count", "Images", { min: 1, max: 8, step: 1, ph: "4", value: 4 }),
+        F.text("name", "Name", { help: "Output folder (default: from the prompt). Re-using a name adds to that set" }),
+        ...(loras.length ? [F.sel("lora", "Character LoRA", [["", "none"], ...loras], { help: "Draws a trained person consistently (slower: renders on this machine)" })] : []),
+        F.files("images", from ? "More reference images" : "Reference images", { help: `Optional. Numbered image ${from ? 2 : 1}, ${from ? 3 : 2}… in file-name order` }),
+        F.num("seed", "Seed", { min: 0, step: 1, ph: "random", help: "Set one to repeat a result" }),
+      ],
+    });
+    attachRefPicker($("#tool-form").elements.prompt);
   },
 
   async video(arg) {
@@ -320,7 +343,7 @@ const pages = {
           <td class="muted small">${fmtDur((j.ended || (j.started && Date.now() / 1000)) - j.started)}</td></tr>`).join("")
         : `<tr><td colspan="4" class="muted">Nothing yet.</td></tr>`;
       main.innerHTML = `<h2>Jobs</h2><p class="muted">One job runs at a time, the rest wait their turn. Jobs carry on if you close the page.</p>
-        <div class="card"><table><thead><tr><th>Status</th><th>Job</th><th>Started</th><th>Took</th></tr></thead><tbody>${body}</tbody></table></div>`;
+        <div class="card"><table class="jobs"><thead><tr><th>Status</th><th>Job</th><th>Started</th><th>Took</th></tr></thead><tbody>${body}</tbody></table></div>`;
       main.querySelectorAll("tr.link").forEach(tr => tr.onclick = () => location.hash = `#jobs/${tr.dataset.id}`);
       return jobs.some(j => j.status === "running" || j.status === "queued");
     };
@@ -331,7 +354,7 @@ const pages = {
   async library(path) {
     if (path) return folderPage(path);
     const lib = await api("api/library");
-    const kinds = [["", "All"], ["model", "3D"], ["video", "Video"], ["sound", "Sound"], ["story", "Storyboards"], ["2d", "2D"]];
+    const kinds = [["", "All"], ["model", "3D"], ["video", "Video"], ["sound", "Sound"], ["story", "Storyboards"], ["image", "Images"], ["2d", "2D characters"]];
     main.innerHTML = `<div class="row spread"><h2>Library</h2><select id="kind" style="width:auto">${kinds.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select></div>
       <div class="tiles" id="tiles"></div>`;
     const draw = () => {
@@ -347,8 +370,8 @@ const pages = {
   async settings() { settingsPage(); },
 };
 
-const ICON = { model: "◆", video: "▶", sound: "♪", story: "▦", "2d": "✦" };
-const KIND = { model: "3D", video: "Video", sound: "Sound", story: "Storyboard", "2d": "2D character" };
+const ICON = { model: "◆", video: "▶", sound: "♪", story: "▦", "2d": "✦", image: "▣" };
+const KIND = { model: "3D", video: "Video", sound: "Sound", story: "Storyboard", "2d": "2D character", image: "Images" };
 function tile(x) {
   const href = x.kind === "story" ? `#story/${encodeURIComponent(x.name)}` : x.kind === "2d" ? `#2d/${encodeURIComponent(x.name)}` : `#library/${x.path}`;
   const bg = x.thumb ? ` style="background-image:url('${outUrl(x.thumb)}')"` : "";
@@ -468,10 +491,12 @@ function loadModelViewer() {
 function mediaHtml(rel, name, size, mtime) {
   // ?v=<mtime> on what the page plays: a re-rendered file keeps its name, and browsers cache
   // video in byte ranges, so without it they can splice the old file's pieces into the new one
-  const url = outUrl(rel), dl = `<a href="${url}?dl=1" download>download</a>`;
+  const url = outUrl(rel), dl = `<a href="${url}?dl=1" download>download</a>`
+    + (/\.(png|jpe?g|webp)$/i.test(name) ? ` · <a href="#annotate/${esc(rel)}">annotate</a>` : "");
   const src = mtime ? `${url}?v=${Math.round(mtime)}` : url;
   const ext = name.toLowerCase().split(".").pop();
-  const pick = /^(concept|pose)-option-\d+\.(png|jpe?g|webp)$/i.test(name) ? `<a class="pick" href="#art/${esc(rel)}">Make 3D from this</a>` : "";
+  const pick = /^(concept|pose)-option-\d+\.(png|jpe?g|webp)$/i.test(name) ? `<a class="pick" href="#art/${esc(rel)}">Make 3D from this</a>`
+    : /^images\/[^/]+\/[^/]+\.(png|jpe?g|webp)$/i.test(rel) ? `<div class="picks"><a class="pick" href="#image/${esc(rel)}">Edit this</a><a class="pick" href="#art/${esc(rel)}">Make 3D</a></div>` : "";
   const cap = `<div class="cap"><span>${esc(name)}</span><span class="muted">${size != null ? fmtSize(size) + " · " : ""}${dl}</span></div>${pick}`;
   if (["png", "jpg", "jpeg", "webp"].includes(ext)) return `<div class="media"><a href="${src}" target="_blank"><img loading="lazy" src="${src}" alt="${esc(name)}"></a>${cap}</div>`;
   if (["webm", "mp4", "ogv"].includes(ext)) return `<div class="media wide"><video controls preload="metadata" src="${src}"></video>${cap}</div>`;
@@ -570,7 +595,7 @@ async function updateBadge() {
   try {
     const jobs = await api("api/jobs");
     const n = jobs.filter(j => j.status === "running" || j.status === "queued").length;
-    const b = $("#jobs-badge"); b.hidden = !n; b.textContent = n;
+    for (const id of ["#jobs-badge", "#menu-badge"]) { const b = $(id); b.hidden = !n; b.textContent = n; }
   } catch { }
 }
 
@@ -1049,6 +1074,10 @@ async function settingsPage() {
       <div class="row"><button type="button" id="test">Test connection</button><button class="primary" type="submit">Save</button><span id="lemon-msg" class="small"></span></div>
       <div id="test-out"></div>
     </form>
+    <div class="card stack"><h3>Chat &amp; vision model</h3>
+      <p class="muted small">Writes storyboards and shot plans, describes your art and checks keyframes. The uncensored model is the same Qwen with its refusals removed (Heretic ablation): use it if the standard one refuses or tones down your ideas. Images, video and 3D are not affected.</p>
+      <label class="check" style="padding:0"><input type="checkbox" id="uncensored" ${s.uncensored ? "checked" : ""}><span>Use the uncensored model <span class="muted small">(${esc(s.uncensored_model)})</span></span></label>
+      <p class="small"><span class="muted">New jobs use:</span> <b id="chat-model">${esc(s.uncensored ? s.uncensored_model : s.standard_model)}</b> <span id="chat-msg"></span></p></div>
     <div class="card stack"><h3>This machine</h3>
       <p class="muted small">Video, storyboards and the Blender steps of 3D always run here, whichever Lemonade you use, so their parts are checked here rather than in the Lemonade test.</p>
       <div id="local-out" class="muted">Checking…</div></div></div>`;
@@ -1058,8 +1087,18 @@ async function settingsPage() {
     $("#local-out").innerHTML = `<table class="models"><thead><tr><th>Part</th><th>Used for</th><th></th></tr></thead><tbody>${r.items.map(m =>
       `<tr><td>${esc(m.name)}${m.detail ? `<div class="muted small" style="font-family:inherit">${esc(m.detail)}</div>` : ""}</td><td class="muted">${esc(m.use)}</td><td>${m.ok ? `<span class="ok-text">installed</span>` : `<span class="bad-text">missing</span> <span class="muted small">${esc(m.fix)}</span>`}</td></tr>`).join("")}</tbody></table>${gpu}`;
   }).catch(e => { $("#local-out").innerHTML = `<p class="error">${esc(e.message)}</p>`; });
+  $("#uncensored").onchange = async e => {
+    try {
+      const r = await api("api/settings/chat", { uncensored: e.target.checked });
+      $("#chat-model").textContent = r.chat_model;
+      $("#chat-msg").innerHTML = `<span class="ok-text">Saved.</span>`;
+    } catch (err) {
+      e.target.checked = !e.target.checked;
+      $("#chat-msg").innerHTML = `<span class="bad-text">${esc(err.message)}</span>`;
+    }
+  };
   const form = $("#lemon-form");
-  const vals = () => ({ lemonade_url: form.lemonade_url.value.trim(), lemonade_key: form.lemonade_key.value.trim(), clear_key: !!(form.clear_key && form.clear_key.checked) });
+  const vals =() => ({ lemonade_url: form.lemonade_url.value.trim(), lemonade_key: form.lemonade_key.value.trim(), clear_key: !!(form.clear_key && form.clear_key.checked) });
   $("#test").onclick = async () => {
     $("#test-out").innerHTML = `<p class="muted">Connecting…</p>`;
     try { showTest(await api("api/settings/test", vals())); } catch (e) { $("#test-out").innerHTML = `<p class="error">${esc(e.message)}</p>`; }
@@ -1087,7 +1126,8 @@ async function checkLemon() {
     const r = await api("api/settings/test", {});
     d.className = "dot " + (r.ok ? "ok" : "bad");
     d.title = r.ok ? "Lemonade connected" : `Lemonade: ${r.error}`;
-  } catch { d.className = "dot bad"; }
+    $("#menu-btn").classList.toggle("lemon-bad", !r.ok);
+  } catch { d.className = "dot bad"; $("#menu-btn").classList.add("lemon-bad"); }
 }
 
 // ------------------------------------------------------------------ shell
@@ -1108,6 +1148,15 @@ $("#login-form").onsubmit = async e => {
     start();
   } catch (err) { $("#login-err").textContent = err.message; }
 };
+// phone layout: the nav collapses behind a menu button (CSS shows it below 720px)
+function setMenu(open) {
+  document.querySelector("header").classList.toggle("menu-open", open);
+  $("#menu-btn").setAttribute("aria-expanded", String(open));
+}
+$("#menu-btn").onclick = () => setMenu(!document.querySelector("header").classList.contains("menu-open"));
+$("#nav").addEventListener("click", e => { if (e.target.closest("a")) setMenu(false); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") setMenu(false); });
+
 $("#logout").onclick = async () => { await api("api/logout", {}); showLogin(); };
 
 async function route() {
@@ -1115,8 +1164,12 @@ async function route() {
   const [page, ...rest] = (location.hash.slice(1) || "3d").split("/");
   const arg = rest.length ? decodeURIComponent(rest.join("/")) : undefined;
   document.querySelectorAll("#nav a").forEach(a => a.classList.toggle("active", a.getAttribute("href") === "#" + page));
+  const cur = $(`#nav a[href="#${pages[page] ? page : "3d"}"]`);
+  $("#menu-label").textContent = cur ? cur.firstChild.textContent.trim() : "Menu";
+  setMenu(false);
   try {
     await (pages[page] || pages["3d"])(arg);
+    applyPrefill(pages[page] ? page : "3d");
   } catch (e) {
     if (e.message !== "log in") main.innerHTML = `<p class="error">${esc(e.message)}</p>`;
   }

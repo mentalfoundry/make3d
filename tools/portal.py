@@ -28,19 +28,33 @@ LEMONADE_KEY_FILE = os.path.expanduser("~/.config/lemonade/api-key")
 SESSION_DAYS = 30
 MAX_BODY = 200 * 1024 * 1024
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp")
-NAMED_DIRS = {"video", "sound", "story", "portal", "2d"}   # out/<x> that are not 3D models
+NAMED_DIRS = {"video", "sound", "story", "portal", "2d", "images"}   # out/<x> that are not 3D models
+LORA_DIR = os.path.join(ROOT, "models", "flux2", "loras")   # character LoRAs (charlora)
+IMAGE_SHAPES = ("square", "portrait", "landscape", "wide", "tall")
+
+
+def flux_loras():
+    return sorted(os.path.splitext(f)[0] for f in os.listdir(LORA_DIR) if f.endswith(".safetensors")) \
+        if os.path.isdir(LORA_DIR) else []
 
 sys.path.insert(0, TOOLS)
 import lemon   # noqa: E402  (model names only; requests go through the configured URL)
 from presets import PRESETS, DEFAULTS  # noqa: E402
 
-MODELS_NEEDED = {
-    lemon.IMAGE_MODEL: "concept art, keyframes",
-    lemon.MODEL_3D: "image to 3D",
-    lemon.CHAT_MODEL: "vision checks, storyboard planning",
-    lemon.MUSIC_MODEL: "music",
-    lemon.SFX_MODEL: "sound effects",
-}
+def chat_model(cfg):
+    """The chat/vision model jobs use: the uncensored one when the setting is on."""
+    return lemon.CHAT_MODEL_UNCENSORED if cfg.get("uncensored") else lemon.CHAT_MODEL
+
+
+def models_needed(cfg):
+    return {
+        lemon.IMAGE_MODEL: "concept art, keyframes",
+        lemon.MODEL_3D: "image to 3D",
+        chat_model(cfg): "vision checks, storyboard planning"
+                         + (" (uncensored)" if cfg.get("uncensored") else ""),
+        lemon.MUSIC_MODEL: "music",
+        lemon.SFX_MODEL: "sound effects",
+    }
 
 for mt, ext in (("model/gltf-binary", ".glb"), ("video/webm", ".webm"), ("video/ogg", ".ogv"),
                 ("audio/ogg", ".ogg"), ("audio/wav", ".wav"), ("video/x-matroska", ".mkv"),
@@ -85,8 +99,8 @@ def check_password(pw, stored):
 
 
 def lemonade_env(cfg):
-    """Environment for a job: the configured Lemonade URL and key."""
-    env = {"LEMONADE_URL": cfg.get("lemonade_url") or DEFAULT_LEMONADE}
+    """Environment for a job: the configured Lemonade URL, key and chat model."""
+    env = {"LEMONADE_URL": cfg.get("lemonade_url") or DEFAULT_LEMONADE, "CHAT_MODEL": chat_model(cfg)}
     if cfg.get("lemonade_key"):
         env["LEMONADE_API_KEY"] = cfg["lemonade_key"]
     return env
@@ -111,7 +125,7 @@ def effective_key(cfg):
         return ""
 
 
-def test_lemonade(url, key):
+def test_lemonade(url, key, cfg):
     url = url.rstrip("/")
     req = urllib.request.Request(url + "/models", headers={"Authorization": f"Bearer {key}"} if key else {})
     try:
@@ -125,7 +139,8 @@ def test_lemonade(url, key):
     except ValueError:
         return {"ok": False, "error": "that address answered, but not like a Lemonade server (expected .../api/v1)"}
     ids = {m.get("id") for m in data.get("data", [])}
-    return {"ok": True, "models": [{"id": m, "use": use, "present": m in ids} for m, use in MODELS_NEEDED.items()]}
+    return {"ok": True, "models": [{"id": m, "use": use, "present": m in ids}
+                                   for m, use in models_needed(cfg).items()]}
 
 
 def local_check():
@@ -260,7 +275,9 @@ def build_job(tool, form, job_id):
             p = safe_out_path(src)
             if not p or not os.path.isfile(p) or not p.lower().endswith(IMAGE_EXT):
                 raise BadRequest("that image isn't in the library")
-            default_name = os.path.relpath(p, OUT).split(os.sep)[0]
+            parts = os.path.relpath(p, OUT).split(os.sep)
+            # out/<model>/..., or out/images/<set>/... for a Text to 2D picture
+            default_name = parts[1] if parts[0] in NAMED_DIRS and len(parts) > 2 else parts[0]
         elif form.get("art"):
             default_name = os.path.splitext(str(form["art"].get("filename", "")))[0]
         else:
@@ -268,7 +285,8 @@ def build_job(tool, form, job_id):
         name = slug(_s(form, "name") or default_name or "art")
         if not name or name in NAMED_DIRS:
             raise BadRequest("choose another name")
-        if src and mode == "pose" and name == default_name and not os.path.basename(p).startswith("art."):
+        if src and mode == "pose" and name == default_name and parts[0] not in NAMED_DIRS \
+                and not os.path.basename(p).startswith("art."):
             raise BadRequest(f"give it a new name: redrawing into '{name}' would replace its art.png")
         image = p if src else _save_upload(form["art"], up_dir, "art")
         kind = "prop" if mode == "object" else "character"
@@ -405,6 +423,39 @@ def build_job(tool, form, job_id):
         return "storyboard", args, title, f"story/{name}"
     if tool == "make2d":
         return build_2d(form, up_dir, args, opt, flag)
+    if tool == "makeimage":
+        prompt = _s(form, "prompt", required=True)
+        name = slug(_s(form, "name") or re.sub(r"<([\w-]+)>", r"\1", prompt))
+        if not name:
+            raise BadRequest("choose another name")
+        args += [prompt, "--name", name]
+        opt("style", "--style")
+        opt("count", "--count", int, 1, 8)
+        opt("shape", "--shape", choices=list(IMAGE_SHAPES))
+        opt("seed", "--seed", int, 0, 2 ** 31 - 9)
+        lora = _s(form, "lora")
+        if lora:
+            if lora not in flux_loras():
+                raise BadRequest("no such character LoRA")
+            args += ["--lora", lora]
+        src = _s(form, "from")   # "Edit this": an image already in the library
+        if src:
+            p = safe_out_path(src)
+            if not p or not os.path.isfile(p) or not p.lower().endswith(IMAGE_EXT):
+                raise BadRequest("that image isn't in the library")
+            args += ["--image", p]
+        ups = form.get("images") or []
+        if not isinstance(ups, list) or len(ups) > 6:
+            raise BadRequest("up to 6 reference images")
+        ups = sorted(ups, key=lambda u: str(u.get("filename", "")).lower() if isinstance(u, dict) else "")
+        for k, up in enumerate(ups):
+            args += ["--image", _save_upload(up, up_dir, f"ref-{k + 1}")]
+        # <name> placeholders other than the LoRA's: reference pictures of library 3D models
+        names = [n for n in placeholders(prompt) if n.lower() != lora.lower()]
+        if names:
+            copy_library_refs(names, os.path.join(up_dir, "refs"))
+            args += ["--refs", os.path.join(up_dir, "refs")]
+        return "makeimage", args, f"Image: {prompt}", f"images/{name}"
     raise BadRequest("unknown tool")
 
 
@@ -625,6 +676,8 @@ class Jobs:
             cmd = ["python3", "-I", "-u", os.path.join(TOOLS, j["script"] + ".py"), *j["args"]]
             with open(self.log_path(jid), "ab") as log:
                 log.write(("$ " + " ".join(cmd[3:]) + "\n").encode())
+                if cfg.get("uncensored"):
+                    log.write(f"(chat/vision model: {env['CHAT_MODEL']})\n".encode())
                 log.flush()
                 try:
                     p = subprocess.Popen(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
@@ -680,13 +733,15 @@ def library():
             rel = os.path.relpath(d, OUT)
             thumb = next((f for f in (f"{n}-front.png", "concept.png", "key-01.png", "key-00.png",
                                       "pose-option-1.png", "art.png", "preview.png") if f in files), None)
+            if kind == "image":   # the newest picture of the set
+                thumb = next((f for f in reversed(files) if f.lower().endswith(IMAGE_EXT)), None)
             res.append({"name": n, "path": rel, "kind": kind, "mtime": os.stat(d).st_mtime,
                         "thumb": f"{rel}/{thumb}" if thumb else None,
                         "files": [f for f in files if not f.startswith(".")]})
         return res
     allitems = (items(OUT, "model") + items(os.path.join(OUT, "video"), "video") +
                 items(os.path.join(OUT, "sound"), "sound") + items(os.path.join(OUT, "story"), "story") +
-                items(os.path.join(OUT, "2d"), "2d"))
+                items(os.path.join(OUT, "2d"), "2d") + items(os.path.join(OUT, "images"), "image"))
     return sorted(allitems, key=lambda x: x["mtime"], reverse=True)
 
 
@@ -781,6 +836,17 @@ def rename_item(item, new):
         for f in files:
             if f.startswith(old) and f[len(old):len(old) + 1] in (".", "-", "_"):
                 os.rename(os.path.join(root, f), os.path.join(root, new + f[len(old):]))
+    log = os.path.join(dst, "images.json")   # makeimage's record names its files
+    if item["kind"] == "image" and os.path.exists(log):
+        try:
+            entries = json.load(open(log))
+            for e in entries:
+                if str(e.get("file", "")).startswith(old + "-"):
+                    e["file"] = new + e["file"][len(old):]
+            with open(log, "w") as f:
+                json.dump(entries, f, indent=1)
+        except (OSError, ValueError):
+            pass
     return os.path.relpath(dst, OUT)
 
 
@@ -1019,6 +1085,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(200, model_refs())
         if path == "/api/templates":
             return self.send(200, templates())
+        if path == "/api/loras":
+            return self.send(200, flux_loras())
         if path == "/api/presets":
             return self.send(200, {"presets": PRESETS, "defaults": DEFAULTS})
         m = re.fullmatch(r"/api/story/([\w-]+)", path)
@@ -1057,7 +1125,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/settings":
             cfg = self.server.cfg()
             return self.send(200, {"lemonade_url": cfg.get("lemonade_url") or "", "default_url": DEFAULT_LEMONADE,
-                                   "key_source": key_source(cfg), "key_file": LEMONADE_KEY_FILE})
+                                   "key_source": key_source(cfg), "key_file": LEMONADE_KEY_FILE,
+                                   "uncensored": bool(cfg.get("uncensored")),
+                                   "standard_model": lemon.CHAT_MODEL,
+                                   "uncensored_model": lemon.CHAT_MODEL_UNCENSORED})
         if path.startswith("/out/"):
             return self.send_file(path[len("/out/"):])
         self.send(404, {"error": "not found"})
@@ -1110,6 +1181,34 @@ class Handler(http.server.BaseHTTPRequestHandler):
             os.replace(sbp + ".tmp", sbp)
             self.server.jobs.publish({"type": "story", "name": name})
             return self.send(200, {"ok": True})
+        if path == "/api/annotate":   # a few seconds with the vision model: answered directly, no queue
+            target, detail = _s(body, "target") or "2d", _s(body, "detail") or "normal"
+            if target not in ("2d", "3d", "character", "video", "style") or detail not in ("short", "normal", "detailed"):
+                raise BadRequest("unknown target or detail")
+            if body.get("image"):   # kept, so the page can ask again without uploading again
+                src = _save_upload(body["image"], os.path.join(UPLOADS, "annotate"),
+                                   time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3))
+            else:
+                src = safe_out_path(_s(body, "from", required=True))
+                if not src or not os.path.isfile(src) or not src.lower().endswith(IMAGE_EXT):
+                    raise BadRequest("that image isn't in the library")
+            cmd = ["python3", "-I", os.path.join(TOOLS, "annotate.py"), src, "--for", target, "--detail", detail]
+            focus = _s(body, "focus", maxlen=300)
+            if focus:
+                cmd += ["--focus", focus]
+            with _cfg_lock:
+                cfg = load_config()
+            t = time.time()
+            try:
+                r = subprocess.run(cmd, cwd=ROOT, env=dict(os.environ, **lemonade_env(cfg)),
+                                   capture_output=True, text=True, timeout=300)
+            except subprocess.TimeoutExpired:
+                raise BadRequest("the vision model took too long; is Lemonade busy?") from None
+            if r.returncode != 0 or not r.stdout.strip():
+                err = (r.stderr.strip() or r.stdout.strip() or "annotate failed").splitlines()[-1]
+                raise BadRequest(err[:300])
+            return self.send(200, {"text": r.stdout.strip(), "src": os.path.relpath(src, OUT),
+                                   "model": chat_model(cfg), "seconds": round(time.time() - t, 1)})
         m = re.fullmatch(r"/api/story/([\w-]+)/preview", path)
         if m:   # shots mode: a few seconds either side of one cut, joined straight away (no queue)
             name = slug(m.group(1))
@@ -1235,7 +1334,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not re.fullmatch(r"https?://[^\s/]+(/\S*)?", url):
                 raise BadRequest("the address looks like http://host:13305/api/v1")
             key = str(body.get("lemonade_key") or "").strip() or effective_key(cfg)
-            return self.send(200, test_lemonade(url, key))
+            return self.send(200, test_lemonade(url, key, cfg))
+        if path == "/api/settings/chat":
+            with _cfg_lock:
+                cfg = load_config()
+                cfg["uncensored"] = bool(body.get("uncensored"))
+                save_config(cfg)
+                self.server._cfg = cfg
+            return self.send(200, {"ok": True, "chat_model": chat_model(cfg)})
         self.send(404, {"error": "not found"})
 
     def post_2d(self, name, act, body):

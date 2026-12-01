@@ -63,7 +63,7 @@ async function charPage(name) {
   const pick = (c.concept_source || "").match(/^option-(\d+)$/)?.[1];
 
   main.innerHTML = `<div class="stack">
-    <div class="row spread"><p class="small" style="margin:0"><a href="#2d">2D</a> / <b>${esc(name)}</b></p>
+    <div class="row spread"><p class="small" style="margin:0"><a href="#2d">Art to 2D</a> / <b>${esc(name)}</b></p>
       <span class="row"><a class="button ghost small" href="api/2d/${encodeURIComponent(name)}/zip?part=all" download>Download all</a>${itemButtons(base, name)}</span></div>
     ${busy ? `<div class="notice small">${info.active.map(j => `<a href="#jobs/${j.id}">${esc(j.title)}</a> (${j.status})`).join("<br>")}</div>` : ""}
 

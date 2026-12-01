@@ -139,7 +139,12 @@ def image_to_3d(image_path, resolution=1024, bg="birefnet", uv="xatlas", seed=42
     return data
 
 
-CHAT_MODEL = os.environ.get("CHAT_MODEL", "Qwen3.6-35B-A3B-MTP-GGUF")
+CHAT_MODEL_STANDARD = "Qwen3.6-35B-A3B-MTP-GGUF"
+# Optional uncensored drop-in (Heretic ablation of the same Qwen, MTP + vision kept); it only
+# changes what the chat/vision model is willing to write or describe. MAKE3D_UNCENSORED=1 picks it.
+CHAT_MODEL_UNCENSORED = "Qwen3.6-35B-A3B-Heretic-MTP-GGUF"
+CHAT_MODEL = os.environ.get("CHAT_MODEL") or (
+    CHAT_MODEL_UNCENSORED if os.environ.get("MAKE3D_UNCENSORED") == "1" else CHAT_MODEL_STANDARD)
 
 
 def describe_image(image_path, question, max_tokens=800):

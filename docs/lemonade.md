@@ -78,6 +78,27 @@ export LEMONADE_URL=http://<server-name-or-ip>:13305/api/v1   # add to ~/.bashrc
 
 Other optional overrides: `IMAGE_MODEL`, `MODEL_3D`, `CHAT_MODEL`.
 
+## Optional: uncensored chat/vision model
+
+The chat/vision model (storyboards, shot plans, describing art, keyframe checks) is the only
+part of the pipeline that can refuse or tone down a request. Image, video and 3D models have
+no refusals. An uncensored drop-in is the same Qwen3.6-35B-A3B with its refusal direction
+removed by [Heretic](https://github.com/p-e-w/heretic) (card: 83 → 10 refusals per 100,
+KL divergence 0.0015), with MTP and vision kept. It is ~22 GB and replaces the standard
+model in memory while loaded (Lemonade runs one chat LLM at a time). To install it:
+
+```sh
+R=llmfan46/Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-GGUF
+lemonade pull user.Qwen3.6-35B-A3B-Heretic-MTP-GGUF --recipe llamacpp \
+  --checkpoint main "$R:Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-Q4_K_M.gguf" \
+  --checkpoint mmproj "$R:Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-mmproj-BF16.gguf" \
+  --label chat vision tool-calling mtp
+```
+
+Give it the same llama.cpp options as the standard model (MTP drafting and Qwen's sampling
+settings), then turn it on with **Settings → Chat & vision model** in the portal, or
+`MAKE3D_UNCENSORED=1` on the command line (`CHAT_MODEL` still wins if both are set).
+
 ## Memory
 
 TRELLIS's CPU stage uses a lot of **system** RAM, and it varies with the image: a chest

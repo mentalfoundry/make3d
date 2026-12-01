@@ -455,6 +455,46 @@ What works and what doesn't:
 - Each segment's sound is generated separately; joins are cross-faded and a music bed
   (`--music`) hides them further.
 
+## Pictures: `makeimage`
+
+Plain text to image with Flux: scenes, props, backgrounds, posters (the portal's **2D** tab).
+About 30 seconds an image; the seed is random unless you set one, and every image's prompt and
+seed are kept in `images.json`.
+
+```sh
+makeimage "a cosy tavern interior at night, warm candle light" --count 4
+makeimage "a lighthouse on a cliff in a storm" --style watercolour --shape landscape
+makeimage "make it daytime, keep everything else" --image out/images/tavern/tavern-01.png
+makeimage "the <knight> resting by a campfire" --refs ~/chars       # knight.png in ~/chars
+makeimage "devman1 giving a talk on stage" --lora devman1           # a character LoRA
+```
+
+Reference images (`--image`, repeatable, and `<name>` pictures from `--refs`) turn the request
+into a Flux edit: it can copy a character, object or style from them or change one; call them
+image 1, image 2... in the prompt. Shapes: square 1024×1024, portrait, landscape, wide, tall (or
+`--size WxH`). Output goes to `out/images/<name>/<name>-NN.png`; the same `--name` adds to the set.
+In the portal each picture has *Edit this* (it becomes image 1 of a new request) and *Make 3D
+from this*.
+
+## Pictures to prompts: `annotate`
+
+The vision chat model describes an image as a prompt for one of the other tools (the portal's
+**Annotate** tab). A few seconds; in the portal it runs straight away, not in the job queue.
+
+```sh
+annotate photo.png                        # --for 2d: a Text to 2D prompt that redraws the picture
+annotate knight.png --for 3d              # one object or character, as a 3D asset
+annotate actor.jpg --for character        # appearance only, for storyboard casts and <refs>
+annotate street.png --for video           # the scene, plus motion and "Sound: ..." to animate it
+annotate poster.png --for style           # only the look, for a Style field
+annotate scene.png --detail short --focus "only the woman on the left"   # short|normal|detailed
+```
+
+In the portal you can drop, paste (Ctrl+V) or pick a library image (every library image also has
+an *annotate* link), edit the result, copy it, send it to 2D, 3D, Video or Storyboard with the
+field filled in, or *Test it*: Text to 2D draws the description at the original's shape and shows
+the two side by side. It uses whichever chat model Settings has chosen (standard or uncensored).
+
 ## 2D characters: `make2d`
 
 Concept art, platformer sprite sets at classic sizes, and visual-novel portraits you build from
@@ -683,6 +723,8 @@ If the service should keep running while you're logged out, run
 | `storyboard.py` | system Python | Idea → shot list → keyframes → stitched long video (the `storyboard` command) |
 | `charlora.py` | system Python (trains in `~/apps/lora-train`) | Character LoRAs: training photos, ai-toolkit training on FLUX.2 Klein base 4B, install into a storyboard |
 | `make2d.py` | project venv (re-runs itself there) | 2D characters: concept art, platformer sprite sets at classic sizes, visual-novel portrait parts |
+| `makeimage.py` | system Python | Text (and reference images or a character LoRA) → pictures with Flux (the `makeimage` command) |
+| `annotate.py` | system Python | Image → prompt for 2D, 3D, character, video or style, with the vision model (the `annotate` command) |
 | `fluxcli.py` | system Python | Flux.2 Klein through sd-cli with LoRAs (Lemonade's image endpoint can't take one) |
 | `shots.py` | system Python | Shots mode for `storyboard`: shot-list planner, first frames with a location plate, animatic, per-shot takes ranked by the vision model, the join (automatic cut points, dissolves, J/L sound overlaps, colour matching, ambience) |
 | `makesound.py` | system Python | Music and sound effects via Lemonade (the `makesound` command) |
