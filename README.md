@@ -565,6 +565,13 @@ long enough that amdgpu reset its rings and the screen rendered badly until a re
   "in <trigger> style". A Z-Image or Chroma LoRA needs that model: `makeimage ... --lora inkwash
   --model chroma`; in 2D the LoRA menu lists only the LoRAs for the chosen model.
 
+**Removing one** (the *Remove* card on its page, or *Delete* on its tile): *Uninstall* takes it out
+of use (its file to the Trash, and off any storyboard cast entry) but keeps the training set and
+trained files, so *Install* brings it back; *Delete* moves everything to the Trash: training
+pictures and captions, the trained files in `~/apps/lora-train/output/` (checkpoints and
+optimizer state, a few hundred MB) and the installed LoRA. LoRA files with no training set are
+listed under *Installed without a training set* with their own *Uninstall*.
+
 Training sets made before projects existed (`~/apps/lora-train/data/<name>`) are copied into
 `out/loras/` the first time `charlora` or the portal runs.
 

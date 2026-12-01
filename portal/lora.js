@@ -84,9 +84,27 @@ pages.lora = async function (arg) {
         const href = `#lora/${encodeURIComponent(p.name)}`;
         const state = p.busy ? "working…" : p.installed ? "ready" : p.images ? `${p.captioned}/${p.images} captioned` : "no pictures yet";
         return `<div class="tile"><a href="${href}"><div class="thumb"${p.thumb ? ` style="background-image:url('${outUrl(p.thumb)}');background-size:cover"` : ""}>${p.thumb ? "" : "✧"}</div></a>
-          <div class="cap"><a href="${href}"><b>${esc(p.name)}</b><span class="kind">${loraKindName(p.kind)} · ${esc(o.bases[p.base]?.label || p.base)} · ${p.images} pictures · ${state}</span></a></div></div>`;
+          <div class="cap"><a href="${href}"><b>${esc(p.name)}</b><span class="kind">${loraKindName(p.kind)} · ${esc(o.bases[p.base]?.label || p.base)} · ${p.images} pictures · ${state}</span></a>
+            <span class="item-actions"><button type="button" class="ghost small danger" data-del="${esc(p.name)}" data-inst="${p.installed ? 1 : ""}"${p.busy ? " disabled" : ""}>Delete</button></span></div></div>`;
       }).join("")}</div>` : `<p class="muted">None yet.</p>`}
+      ${o.orphans.length ? `<div class="stack"><b class="small">Installed without a training set</b>
+        <p class="muted small">LoRA files copied in by hand, or whose training set was deleted elsewhere.</p>
+        ${o.orphans.map(x => `<div class="row small"><b>${esc(x.name)}</b><span class="muted">${esc(loraKindName(x.kind))} · ${esc(o.bases[x.base]?.label || x.base)}</span>
+          <button type="button" class="small danger" data-orphan="${esc(x.name)}">Uninstall</button></div>`).join("")}</div>` : ""}
     </div></div>`;
+
+  main.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
+    const n = b.dataset.del;
+    if (!await ask(`Delete ${n}? Its training pictures and captions, its trained files${b.dataset.inst ? " and the installed LoRA (2D and storyboards stop using it)" : ""} go to the Trash.`, { ok: "Delete", danger: true })) return;
+    try { await api(`api/lora/${encodeURIComponent(n)}/delete`, {}); pages.lora(); }
+    catch (err) { if (err.message !== "log in") tell(err.message); }
+  });
+  main.querySelectorAll("[data-orphan]").forEach(b => b.onclick = async () => {
+    const n = b.dataset.orphan;
+    if (!await ask(`Uninstall ${n}? Its file goes to the Trash; 2D and storyboards stop using it.`, { ok: "Uninstall", danger: true })) return;
+    try { await api(`api/lora-installed/${encodeURIComponent(n)}/uninstall`, {}); pages.lora(); }
+    catch (err) { if (err.message !== "log in") tell(err.message); }
+  });
 
   main.querySelectorAll("[data-mode]").forEach(a => a.onclick = e => {
     e.preventDefault();
@@ -160,6 +178,7 @@ async function loraProject(name) {
     </details>
     <div class="card stack" id="lr-train"></div>
     <div class="card stack" id="lr-result" hidden></div>
+    <div class="card stack" id="lr-remove"></div>
   </div>`;
 
   const grid = $("#lr-grid");
@@ -419,6 +438,7 @@ async function loraProject(name) {
           ? `Pick it as the LoRA in 2D and describe any scene: “in ${esc(info.installed.trigger)} style” is added for you.`
           : `Pick it as the LoRA in 2D and write <b>${esc(m.name)}</b> in the prompt where it should appear.`}</p>
         <div class="row"><button class="primary" id="lr-try">Try it in 2D</button>
+        <button type="button" id="lr-uninst" title="Stop using it; the training set and trained files stay, so it can be installed again">Uninstall</button>
         ${info.meta.source?.story ? `<a class="button" href="#story/${encodeURIComponent(info.meta.source.story)}">Open the storyboard</a>` : ""}</div>` : ""}
       ${steps.length ? `<p class="muted small">Test pictures drawn during training (on the base model, so softer than the real thing). If a later step looks overcooked, install an earlier one.</p>
         <div class="lora-samples">${steps.map(s => `<figure><div>${byStep[s].map(f => `<a href="${outUrl(f)}" target="_blank"><img loading="lazy" src="${outUrl(f)}" alt="step ${s}"></a>`).join("")}</div><figcaption class="small muted">step ${s}</figcaption></figure>`).join("")}</div>` : ""}
@@ -427,6 +447,7 @@ async function loraProject(name) {
         <label class="inline">Strength <input type="number" id="lr-w" min="0.3" max="2" step="0.05" value="${info.installed?.weight ?? 1.1}" style="width:5em"></label>
         <button id="lr-inst">Install</button></div><p class="muted small">1.1 suits most; lower it if pictures look glossy or over-sharpened, raise it if the likeness is weak.</p></details>` : ""}`;
     $("#lr-try")?.addEventListener("click", () => sendTo("image", { model: m.base || "flux", lora: m.name, prompt: LORA_TRY[m.kind](m.name) }));
+    $("#lr-uninst")?.addEventListener("click", uninstall);
     $("#lr-inst")?.addEventListener("click", async () => {
       try {
         const j = await api("api/run/charlora", { step: "install", name: m.name, checkpoint: $("#lr-cp").value || undefined, weight: $("#lr-w").value });
@@ -439,17 +460,34 @@ async function loraProject(name) {
     const src = info.meta.source;
     $("#lr-sub").innerHTML = `Trigger word <code>${esc(info.meta.trigger)}</code>${m.kind !== "style" ? ` · ${esc(info.meta.subject)}` : ""}`
       + (src?.story ? ` · from storyboard <a href="#story/${encodeURIComponent(src.story)}">${esc(src.story)}</a>` : "")
-      + (info.installed ? ` · <span class="ok-text">installed</span>` : info.trained ? " · trained, not installed" : "")
-      + ` · <button type="button" class="link small danger" id="lr-del">Delete…</button>`;
-    $("#lr-del").onclick = async () => {
-      const inst = !!info.installed;
-      if (!await ask(`Move the ${m.name} training set to the trash?${inst ? " The installed LoRA goes too, so 2D and storyboards stop using it." : ""}`, { ok: "Delete", danger: true })) return;
-      try { await api(`api/lora/${encodeURIComponent(m.name)}/delete`, { uninstall: inst }); location.hash = "#lora"; }
-      catch (err) { if (err.message !== "log in") tell(err.message); }
-    };
+      + (info.installed ? ` · <span class="ok-text">installed</span>` : info.trained ? " · trained, not installed" : "");
+    drawRemove();
     const a = info.active;
     $("#lr-active").innerHTML = a.length ? `<div class="notice small stack">${a.map(j => `<div><b>${esc(j.title)}</b> · ${j.status} · <a href="#jobs/${esc(j.id)}">job</a>${j.step === "dataset" ? " · pictures appear below as they're drawn" : ""}${j.eta ? etaHtml(j.eta, true) : ""}</div>`).join("")}${info.locked ? `<div class="muted">The set can't be changed until this finishes.</div>` : ""}</div>` : "";
     $("#lr-drop").classList.toggle("disabled", info.locked);
+  }
+
+  async function uninstall() {
+    if (!await ask(`Uninstall ${m.name}? ${info.meta.source?.story ? "2D and the storyboard stop" : "2D stops"} using it. The training set and trained files stay, so you can install it again from here.`, { ok: "Uninstall", danger: true })) return;
+    try { await api(`api/lora/${encodeURIComponent(m.name)}/uninstall`, {}); await refresh(); }
+    catch (err) { if (err.message !== "log in") tell(err.message); }
+  }
+
+  function drawRemove() {
+    const box = $("#lr-remove"), busy = info.active.length > 0;
+    const size = info.train_bytes ? ` (${fmtSize(info.train_bytes)})` : "";
+    box.innerHTML = `<h3 style="margin:0">Remove</h3>
+      ${info.installed ? `<div class="row"><button type="button" id="lr-uninst2"${busy ? " disabled" : ""}>Uninstall</button>
+        <span class="muted small">Stop using it in 2D${info.meta.source?.story ? " and the storyboard" : ""}. The training set and trained files stay, so it can be installed again.</span></div>` : ""}
+      <div class="row"><button type="button" class="danger" id="lr-delall"${busy ? " disabled" : ""}>Delete ${esc(m.name)}</button>
+        <span class="muted small">The training pictures and captions, the trained files${size}${info.installed ? " and the installed LoRA" : ""}, all to the Trash (restorable from the file manager).</span></div>
+      ${busy ? `<p class="muted small">A job is working on this; wait for it or cancel it first.</p>` : ""}`;
+    $("#lr-uninst2")?.addEventListener("click", uninstall);
+    $("#lr-delall").onclick = async () => {
+      if (!await ask(`Delete ${m.name}? ${info.images.length} training picture${info.images.length === 1 ? "" : "s"} and ${info.images.length === 1 ? "its caption" : "their captions"}, the trained files${size}${info.installed ? " and the installed LoRA" : ""} go to the Trash.`, { ok: "Delete", danger: true })) return;
+      try { await api(`api/lora/${encodeURIComponent(m.name)}/delete`, {}); location.hash = "#lora"; }
+      catch (err) { if (err.message !== "log in") tell(err.message); }
+    };
   }
 
   async function refresh() {

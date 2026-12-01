@@ -1152,6 +1152,53 @@ def lora_jobs(jobs, name):
     return [j for j in jobs.list() if j["outdir"] == f"loras/{name}" and j["status"] in ("queued", "running")]
 
 
+def uninstall_lora(name):
+    """Take an installed LoRA out of use: its files to the trash, and off any storyboard cast
+    entry that draws with it. The training set and trained files stay. False if not installed."""
+    info = loras.installed(name)
+    if not info:
+        return False
+    for ext in (".safetensors", ".json"):
+        f = os.path.join(info["dir"], name + ext)
+        if os.path.exists(f):
+            move_to_trash(f)
+    sd = os.path.join(OUT, "story")
+    for st in os.listdir(sd) if os.path.isdir(sd) else []:
+        p = os.path.join(sd, st, "storyboard.json")
+        try:
+            sb = json.load(open(p))
+        except (OSError, ValueError):
+            continue
+        hit = False
+        for c in sb.get("cast") or []:
+            if c.get("lora") == name:
+                for k in ("lora", "trigger", "lora_weight"):
+                    c.pop(k, None)
+                hit = True
+        if hit:
+            with open(p + ".tmp", "w") as f:
+                json.dump(sb, f, indent=1)
+            os.replace(p + ".tmp", p)
+    meta = loras.load(name)
+    if meta and meta.pop("installed", None) is not None:
+        loras.save(meta)
+    return True
+
+
+def lora_train_files(meta):
+    """What training left in ~/apps/lora-train for this LoRA: output folders (checkpoints, test
+    pictures, optimizer state), its config and log."""
+    od = loras.output_dir(meta)
+    return [p for p in (od, od + ".old", os.path.join(loras.TRAIN, "configs", f"{meta['name']}.yaml"),
+                        os.path.join(loras.TRAIN, f"train-{meta['name']}.log")) if os.path.exists(p)]
+
+
+def du(path):
+    if os.path.isfile(path):
+        return os.path.getsize(path)
+    return sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(path) for f in fs)
+
+
 def lora_info(name, jobs):
     meta = loras.load(slug(name))
     if not meta:
@@ -1177,6 +1224,7 @@ def lora_info(name, jobs):
     return {"meta": meta, "prefix": loras.prefix(meta), "images": ims, "installed": loras.installed(n),
             "trained": os.path.exists(os.path.join(od, loras.output_name(meta) + ".safetensors")),
             "base_label": loras.BASES[meta["base"]]["label"],
+            "train_bytes": sum(du(p) for p in lora_train_files(meta)),
             "lora_limit": None if meta["base"] in loras.CHARACTER_BASES else loras.lora_limit,
             "checkpoints": checkpoints, "samples": [{"step": st, "file": f"loras/{n}/samples/{f}"}
                                                     for st, f in loras.samples(n)],
@@ -1222,7 +1270,9 @@ def lora_overview(jobs):
         if cast:
             stories.append({"name": st, "title": sb.get("title") or st, "cast": cast})
     import imagemodels
+    names = {p["name"] for p in projects}
     return {"projects": projects, "installed": loras.installed_list(), "stories": stories,
+            "orphans": [x for x in loras.installed_list() if x["name"] not in names],
             # POLICY (loras.py), for the form; the server enforces it whatever the page sends
             "bases": {b: {"label": v["label"], "ready": not (b != "flux" and imagemodels.missing(b))}
                       for b, v in loras.BASES.items()},
@@ -1659,7 +1709,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 raise BadRequest(str(e)) from None
             self.server.jobs.publish({"type": "lora", "name": meta["name"]})
             return self.send(200, meta)
-        m = re.fullmatch(r"/api/lora/([\w-]+)/(add|caption|recaption|remove|settings|delete)", path)
+        m = re.fullmatch(r"/api/lora-installed/([\w-]+)/uninstall", path)
+        if m:   # an installed LoRA with no training set (copied in by hand, or its set was deleted)
+            name = slug(m.group(1))
+            if loras.load(name):
+                raise BadRequest("it has a training set: uninstall or delete it from its LoRA page")
+            if not uninstall_lora(name):
+                return self.send(404, {"error": "no such LoRA"})
+            self.server.jobs.publish({"type": "lora", "name": name})
+            return self.send(200, {"ok": True})
+        m = re.fullmatch(r"/api/lora/([\w-]+)/(add|caption|recaption|remove|settings|uninstall|delete)", path)
         if m:
             return self.post_lora(slug(m.group(1)), m.group(2), body)
         m = re.fullmatch(r"/api/2d/([\w-]+)/(pick|boxes|save|unsave)", path)
@@ -1789,16 +1848,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     raise BadRequest(str(e)) from None
             changed()
             return self.send(200, meta)
-        if act == "delete":   # the project to the trash; the installed LoRA too if asked
+        if act == "uninstall":   # out of use; the training set and trained files stay, so it can be reinstalled
             if active:
                 raise BadRequest("a job is working on this; wait for it or cancel it first")
+            if not uninstall_lora(name):
+                raise BadRequest("it isn't installed")
+            changed()
+            return self.send(200, {"ok": True})
+        if act == "delete":   # everything to the trash: training set, trained files, installed LoRA
+            if active:
+                raise BadRequest("a job is working on this; wait for it or cancel it first")
+            uninstall_lora(name)
+            for p in lora_train_files(meta):
+                move_to_trash(p)
             move_to_trash(loras.project_dir(name))
-            info = loras.installed(name)
-            if body.get("uninstall") and info:
-                for ext in (".safetensors", ".json"):
-                    f = os.path.join(info["dir"], name + ext)
-                    if os.path.exists(f):
-                        move_to_trash(f)
             self.server.jobs.moved(f"loras/{name}", None)
             changed()
             return self.send(200, {"ok": True})
