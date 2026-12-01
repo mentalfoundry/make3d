@@ -320,6 +320,9 @@ storyboard frames gpu-handover --only 1,8,12,14   # redraw that person's shots
 - `install` copies it to `models/flux2/loras/<name>.safetensors` and sets `lora`, `trigger`
   and `lora_weight` on the cast entry. Shots with that person are then drawn by sd-cli on
   Lemonade's own Flux files with the LoRA (`tools/fluxcli.py`); everything else stays on Lemonade.
+- **One LoRA person per shot.** A LoRA changes the whole picture, so when two people in a
+  shot both have one, neither is applied: with both, techman2's silver hair turned up on
+  devman1. Their reference sheets keep them apart in those shots.
 - **Strength:** the LoRA is trained on the base model and applied to the distilled one that
   draws, so 1.0 is weak (at 750 steps it left off the glasses). 1.4 looks airbrushed, with
   orange skin and haloed hair. Default 1.1.

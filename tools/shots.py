@@ -359,7 +359,8 @@ im.save(dst)
 
 def character_loras(sb, i):
     """[(lora, weight)] and a prompt prefix for the people in shot i who have a character LoRA
-    (cast entry "lora": file name in models/flux2/loras, "trigger": its trigger word)."""
+    (cast entry "lora": file name in models/flux2/loras, "trigger": its trigger word).
+    Only used when one person in the shot has a LoRA."""
     cast = slug_names(sb)
     loras, intro = [], []
     for n in sb["keyframes"][i].get("who") or []:
@@ -368,6 +369,10 @@ def character_loras(sb, i):
             loras.append((c["lora"], float(c.get("lora_weight") or 1.1)))
             if c.get("trigger"):
                 intro.append(f"{c['trigger']} is {c['tag']}.")
+    if len(loras) > 1:
+        # character LoRAs apply to the whole picture, so two at once bleed into each other
+        # (techman2's silver hair turned up on devman1); the reference sheets keep both apart
+        return [], ""
     return loras, " ".join(intro)
 
 
