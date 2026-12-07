@@ -47,8 +47,22 @@ def find_sd_cli():
              "or set SD_CLI=/path/to/sd-cli")
 
 
+def _mem_available_gb():
+    try:
+        for line in open("/proc/meminfo"):
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) / 2**20
+    except OSError:
+        pass
+    return None
+
+
 def gpu_free_gb():
-    """Free GPU memory on AMD (sysfs); None if unknown."""
+    """Free GPU memory on AMD (sysfs); None if unknown.
+
+    With a large BIOS carve-out the GPU works from dedicated VRAM. With a small one
+    (uma/carveout = 512 MB, the unified setup) VRAM is tiny and the GPU borrows system
+    RAM (GTT), so what's free is the unused GTT, capped by the RAM Linux has available."""
     best = None
     for card in os.listdir("/sys/class/drm"):
         d = f"/sys/class/drm/{card}/device"
@@ -57,7 +71,16 @@ def gpu_free_gb():
             used = int(open(f"{d}/mem_info_vram_used").read())
         except OSError:
             continue
-        best = max(best or 0, (total - used) / 2**30)
+        free = (total - used) / 2**30
+        if total < 8 * 2**30:   # small carve-out: the GPU lives in GTT
+            try:
+                gtt = (int(open(f"{d}/mem_info_gtt_total").read())
+                       - int(open(f"{d}/mem_info_gtt_used").read())) / 2**30
+                avail = _mem_available_gb()
+                free += min(gtt, avail) if avail is not None else gtt
+            except OSError:
+                pass
+        best = max(best or 0, free)
     return best
 
 

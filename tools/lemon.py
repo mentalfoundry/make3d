@@ -76,6 +76,19 @@ def unload(model):
     _post("unload", json.dumps({"model_name": model}).encode(), "application/json", timeout=120)
 
 
+def _trellis_default_limit():
+    """RAM TRELLIS may grow to: what it holds now plus what's available, minus 12 GB
+    headroom for everything else; never below the old fixed 14 GB."""
+    avail = 0.0
+    try:
+        for line in open("/proc/meminfo"):
+            if line.startswith("MemAvailable:"):
+                avail = int(line.split()[1]) / 1e6
+    except OSError:
+        pass
+    return max(14.0, _trellis_rss_gb() + avail - 12)
+
+
 def _trellis_rss_gb():
     """Resident RAM of the TRELLIS backend process, in GB (0 if not running)."""
     for pid in os.listdir("/proc"):
@@ -97,12 +110,13 @@ def _trellis_rss_gb():
 def image_to_3d(image_path, resolution=1024, bg="birefnet", uv="xatlas", seed=42, max_ram_gb=None):
     """Image to textured mesh. Returns .glb bytes.
 
-    The machine has only ~30 GB of system RAM (the rest is GPU memory), and some
-    shapes make TRELLIS's CPU stage balloon until the kernel kills it, which also
-    restarts Lemonade and unloads every model. A watchdog unloads just TRELLIS
-    first if its RAM passes max_ram_gb (default: TRELLIS_MAX_RAM_GB or 14)."""
+    Some shapes make TRELLIS's CPU stage balloon until the kernel kills it, which also
+    restarts Lemonade and unloads every model. A watchdog unloads just TRELLIS first
+    if its RAM passes max_ram_gb (default: TRELLIS_MAX_RAM_GB, else what's available
+    when the job starts minus 12 GB headroom, at least 14 GB; with a 96 GB BIOS GPU
+    carve-out that's the old 14 GB, with the unified 512 MB carve-out far more)."""
     import threading
-    limit = max_ram_gb or float(os.environ.get("TRELLIS_MAX_RAM_GB", "14"))
+    limit = max_ram_gb or float(os.environ.get("TRELLIS_MAX_RAM_GB", "0")) or _trellis_default_limit()
     with open(image_path, "rb") as f:
         img = base64.b64encode(f.read()).decode()
     body = json.dumps({"model": MODEL_3D, "image": img, "resolution": resolution,

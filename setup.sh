@@ -149,6 +149,10 @@ if [ "$PORTAL" = 1 ]; then
     U="$HOME/.config/systemd/user"; mkdir -p "$U"
     PORT="${PORTAL_PORT:-7870}"; HOST="${PORTAL_HOST:-127.0.0.1}"
     PCFG="${MAKE3D_PORTAL_CONFIG:-$HOME/.config/make3d/portal.json}"
+    # Cap jobs below total RAM: 20G when Linux has ~30 GB (96 GB BIOS GPU carve-out),
+    # total minus 32 GB with the unified 512 MB carve-out (GPU memory comes from RAM)
+    TOTAL_GB=$(awk '/MemTotal/ {print int($2/1048576)}' /proc/meminfo)
+    PORTAL_MEM=$(( TOTAL_GB > 64 ? TOTAL_GB - 32 : 20 ))
     cat > "$U/make3d-portal.service" <<UNIT
 [Unit]
 Description=make3d web portal
@@ -159,7 +163,7 @@ ExecStart=$ROOT/bin/portal --host $HOST --port $PORT
 Restart=on-failure
 RestartSec=5
 # Leave room for the desktop if a job runs away (video needs ~4 GB, Blender more on big meshes)
-MemoryMax=20G
+MemoryMax=${PORTAL_MEM}G
 MemorySwapMax=0
 
 [Install]
