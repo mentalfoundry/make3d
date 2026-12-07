@@ -107,7 +107,7 @@ def main():
     makes_concept = not a.raw and not a.image
     rig = not a.prop and not a.no_rig
     res = a.resolution or (512 if a.prop else 1024)
-    secs = {"concept": 35 if makes_concept else 0, "trellis": 0 if a.raw else {512: 300, 1024: 330}.get(res, 600),
+    secs = {"concept": 35 if makes_concept else 0, "trellis": 0 if a.raw else {512: 300, 1024: 540}.get(res, 600),
             "game": 240, "rig": 150 if rig else 5, "preview": 20}
     starts, acc = {}, 0
     for k, v in secs.items():

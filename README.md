@@ -632,7 +632,7 @@ the **2D** page.
 make2d new hero "a young adventurer with spiky red hair and a green hooded tunic" --style anime
 make2d new hero --image my-concept.png      # or start from your own concept art
 make2d pick hero 3                          # use concept option 3 (the portal: "Use this")
-make2d sprites hero                         # running, sliding, jumping, landing, hit, taking damage
+make2d sprites hero                         # running, sliding, jumping, minor/major damage
 make2d sprites hero --add "casting a fireball from both hands" --frames 4
 make2d sprites hero --sets run --only 2     # draw one frame again
 make2d pack hero --sizes 16,32,64 --look smooth   # re-make the sizes, no drawing
@@ -646,13 +646,26 @@ the description that the sprites and portrait are drawn from.
 **Sprites.** First a *sprite base*: the character from the side, facing right, standing. Each pose
 frame is then drawn by Flux from the base and the concept, checked by the vision model (same
 character, right pose, whole body, plain background; the weak ones are drawn again, `--tries`), and
-cut out. Every frame is scaled so the character has the same body area as the base, so a crouch or
-slide stays small instead of being blown up to full height, and set on a shared baseline. About a
-minute a frame; the six standard sets are 21 frames.
+cut out. Run, jump and slide frames also get a stick-figure pose guide as a reference image (text
+alone gave the same walking stride in every run frame). Every frame is scaled so the character has
+the same body area as the base, so a crouch or slide stays small instead of being blown up to full
+height, and set on a shared baseline. About 1–2 minutes a frame; the standard sets are 28 frames.
 
-- Sets: `run` (6 frames), `slide` (3), `jump` (4), `land` (3), `hit` (2: struck, recoil), `damage`
-  (3: knocked back, hurt, recovering), plus `attack` and `idle`. `--add "a prompt"` has the chat
+- Sets: `idle` (12 frames, not drawn: the base sprite breathing, with a breeze rippling the back of
+  the hair and clothes and the hem; whole-pixel moves at pixel sizes so nothing shimmers; it stands still below 48 px, where even a
+  1-pixel breath looks like stretching), `run` (8
+  frames: contact, down, passing, flight for each leg), `slide` (5: a feet-first baseball slide and
+  getting back up), `jump` (7: crouch, take-off, rise, tuck, fall, landing, standing up), `hit` (3: minor damage, a small
+  flinch backwards), `damage` (5: major damage, knocked back off the feet, a hard landing and
+  getting back up), plus `attack`. `--add "a prompt"` has the chat
   model break any action into key poses (or `--frames N`) and draws them as a new set.
+- 8-direction walking for top-down games: `--sets walk8` (or the "8-direction walk" box in the
+  portal). The camera looks down at about 30°. Five directions (down, down-right, right, up-right,
+  up) are drawn, each from its own standing pose and then 6 walking frames (contact, down, passing
+  for each leg), with 3D stick-figure guides seen from that camera. Left, up-left and down-left are
+  mirrored from them (so a detail on one side of the outfit swaps sides), and `stand8` is the
+  standing pose in all 8 directions. Each direction is scaled so its standing pose is the usual
+  height. About 35 drawings. The atlas marks each walk set's `direction` (s, se, e, ne, n, nw, w, sw).
 - Sizes: square cells of 16, 24, 32, 48, 64, 96 and 128 px. The **pixel** look (default) gives every
   frame at one size a shared palette (12 colours at 16–24 px up to 32 at 128) with hard edges, and a
   1-pixel outline at 48 px and smaller (`--outline on|off`); **smooth** just scales down.

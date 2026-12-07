@@ -143,16 +143,21 @@ def _legacy_source(name):
 
 
 def migrate_legacy():
-    """Training sets from before projects existed lived in ~/apps/lora-train/data/<name>: copy
-    each one into a project once, so the portal can show and retrain it."""
+    """Training sets from before projects existed lived in ~/apps/lora-train/data/<name>: move
+    each one into a project, so the portal can show and retrain it. Moved, not copied, so a
+    project deleted later isn't brought back from the old folder."""
     old = os.path.join(TRAIN, "data")
     for n in sorted(os.listdir(old)) if os.path.isdir(old) else []:
         if not NAME_RE.fullmatch(n) or os.path.exists(os.path.join(PROJECTS, n, "lora.json")):
             continue
-        shutil.copytree(os.path.join(old, n), data_dir(n), dirs_exist_ok=True)
+        created = os.stat(os.path.join(old, n)).st_mtime
+        os.makedirs(data_dir(n), exist_ok=True)
+        for f in os.listdir(os.path.join(old, n)):
+            shutil.move(os.path.join(old, n, f), os.path.join(data_dir(n), f))
+        os.rmdir(os.path.join(old, n))
         source, subject = _legacy_source(n)
         save({"name": n, "kind": "character", "base": "flux", "trigger": trigger_for(n), "subject": subject, "outfit": True,
-              "notes": "", "source": source, "created": os.stat(os.path.join(old, n)).st_mtime})
+              "notes": "", "source": source, "created": created})
 
 
 def load(name):

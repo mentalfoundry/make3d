@@ -2,9 +2,10 @@
 // 2D characters: concept art, sprite sets at classic sizes, visual-novel portrait builder.
 // Uses app.js's helpers ($, esc, api, outUrl, F, fieldHtml, formValues, tile, listen, timers, ...).
 
-const SPRITE_SETS = [["run", "Running"], ["slide", "Sliding"], ["jump", "Jumping"], ["land", "Landing"],
-  ["hit", "Hit"], ["damage", "Taking damage"], ["attack", "Attack"], ["idle", "Idle"]];
-const DEFAULT_SPRITE_SETS = ["run", "slide", "jump", "land", "hit", "damage"];
+const SPRITE_SETS = [["idle", "Idle (breathing, breeze)"], ["run", "Running"], ["slide", "Sliding"], ["jump", "Jumping (and landing)"],
+  ["hit", "Minor damage (flinch)"], ["damage", "Major damage (knockback)"], ["attack", "Attack"],
+  ["walk8", "8-direction walk (top-down)"]];
+const DEFAULT_SPRITE_SETS = ["idle", "run", "slide", "jump", "hit", "damage"];
 const SPRITE_SIZES = [16, 24, 32, 48, 64, 96, 128];
 const EXPRESSION_LIST = ["happy", "laughing", "sad", "crying", "angry", "shocked", "surprised",
   "embarrassed", "smug", "worried", "determined"];
@@ -34,7 +35,7 @@ pages["2d"] = async function (name) {
     F.num("seed", "Seed", { min: 0, step: 1, ph: "42" }),
   ];
   main.innerHTML = `<div class="stack">
-    <div><h2>2D characters</h2><p class="muted">Concept art, then platformer sprite sets (running, sliding, jumping, landing, hit, taking damage, or your own) at classic sprite sizes, and visual-novel portraits you build from interchangeable eyes, noses and mouths.</p></div>
+    <div><h2>2D characters</h2><p class="muted">Concept art, then platformer sprite sets (running, sliding, jumping and landing, minor and major damage, or your own) at classic sprite sizes, and visual-novel portraits you build from interchangeable eyes, noses and mouths.</p></div>
     ${lib.length ? `<div class="tiles">${lib.map(tile).join("")}</div>` : ""}
     <form class="card stack" id="tool-form"><h3>New character</h3><div class="grid">${fields.map(fieldHtml).join("")}</div>
       <div class="row"><button class="primary" type="submit">Draw concept art</button><span class="error" id="form-err"></span></div>
@@ -88,7 +89,7 @@ async function charPage(name) {
       <div class="sprite-sets bg-${st.bg}" id="sp-sets">${sets.length ? sets.map(([k, s]) => spriteSetHtml(name, k, s, st.size, busy)).join("") : `<p class="muted">No sprites yet.</p>`}</div>
       <details${sets.length ? "" : " open"}><summary>Draw sprite sets</summary>
         <form class="stack" id="sp-form">
-          <p class="muted small">Each frame is drawn from a side view of the character, checked by the vision model (the weak ones are drawn again), cut out, scaled to the same body size and set on a shared baseline. About 1 minute a frame; the six standard sets are 21 frames.</p>
+          <p class="muted small">Each frame is drawn from a side view of the character, checked by the vision model (the weak ones are drawn again), cut out, scaled to the same body size and set on a shared baseline. About 1–2 minutes a frame; the standard sets are 28 frames. Idle isn't drawn: it's made in seconds from the standing sprite (breathing, and a breeze in the hair and clothes). The 8-direction walk is for top-down games, seen from above at about 30°: 5 directions are drawn (a standing pose and 6 walking frames each, about 35 drawings), the 3 facing left are mirrored, and a standing pose for each direction comes free.</p>
           <div><b class="small">Sets</b>${checks("sets", SPRITE_SETS, sets.length ? [] : DEFAULT_SPRITE_SETS)}</div>
           ${sizeFields(c)}
           <div class="row"><button class="primary" type="submit"${busy ? " disabled" : ""}>Draw</button>
@@ -125,7 +126,7 @@ async function charPage(name) {
     if (await ask(`Draw frame ${frame} of "${set}" again?`, { ok: "Redraw" })) run2d({ step: "sprites", name, sets: [set], only: frame });
   });
   main.querySelectorAll("[data-redoset]").forEach(b => b.onclick = async () => {
-    if (await ask(`Draw every frame of "${b.dataset.redoset}" again?`, { ok: "Redraw all" })) run2d({ step: "sprites", name, sets: [b.dataset.redoset], redraw: true });
+    if (await ask(`Draw every frame of ${b.dataset.label || b.dataset.redoset} again? The other animations stay as they are.`, { ok: "Redraw" })) run2d({ step: "sprites", name, sets: [b.dataset.redoset], redraw: true });
   });
   const spf = $("#sp-form");
   spf.onsubmit = e => {
@@ -166,9 +167,10 @@ function spriteSetHtml(name, key, s, size, busy) {
   const frames = Array.from({ length: s.count }, (_, i) => String(i + 1).padStart(2, "0"));
   const has = s.sizes.includes(size);
   const zoom = Math.max(1, Math.floor(160 / (size || 160)));
-  const custom = key !== "idle-base";
+  const custom = key !== "idle-base" && !s.procedural;   // nothing to redraw in these
   return `<div class="sprite-set">
-    <div class="row spread"><b>${esc(s.label)}</b><span class="muted small">${s.frames.length} frame${s.frames.length === 1 ? "" : "s"} · ${s.fps} fps</span></div>
+    <div class="row spread"><b>${esc(s.label)}</b><span class="row"><span class="muted small">${s.frames.length} frame${s.frames.length === 1 ? "" : "s"} · ${s.fps} fps</span>
+      ${custom ? `<button type="button" class="small" data-redoset="${esc(key)}" data-label="${esc(s.label)}"${busy ? " disabled" : ""} title="Draw every frame of this animation again">↻ Redraw</button>` : ""}</span></div>
     ${!s.count ? `<p class="muted small">${s.drawn.length} of ${s.frames.length} frames drawn; the sized sprites are made after the last one.</p>`
       : has ? `<canvas class="sprite-anim" data-set="${esc(key)}" width="${size * zoom}" height="${size * zoom}"></canvas>`
       : `<p class="muted small">Not made at ${size}px: re-make the sizes.</p>`}
@@ -178,8 +180,7 @@ function spriteSetHtml(name, key, s, size, busy) {
       return `<figure title="${esc(tip)}"><img src="${outUrl(`${base}/hd/${f}.png`)}?v=${s.mtime}" alt="frame ${i + 1}">
         ${custom ? `<button class="ghost small" data-redo="${esc(key)}:${i + 1}"${busy ? " disabled" : ""} title="Draw this frame again">↻ ${i + 1}</button>` : ""}</figure>`;
     }).join("")}</div>
-    ${has ? `<span class="small"><a href="${outUrl(`${base}/${size}/sheet.png`)}?v=${s.mtime}" target="_blank">strip</a> · <a href="${outUrl(`${base}/${size}/anim.gif`)}?v=${s.mtime}" target="_blank">gif</a>
-      ${custom ? ` · <button class="link small" data-redoset="${esc(key)}"${busy ? " disabled" : ""}>redraw all</button>` : ""}</span>` : ""}
+    ${has ? `<span class="small"><a href="${outUrl(`${base}/${size}/sheet.png`)}?v=${s.mtime}" target="_blank">strip</a> · <a href="${outUrl(`${base}/${size}/anim.gif`)}?v=${s.mtime}" target="_blank">gif</a></span>` : ""}
   </div>`;
 }
 

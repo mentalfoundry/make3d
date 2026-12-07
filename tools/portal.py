@@ -646,13 +646,78 @@ def build_2d(form, up_dir, args, opt, flag):
 # The unit is what job_kind() scales by: images, seconds of video, takes, frames...
 DEFAULT_SECS = {"makeimage": 35, "makeimage:edit": 65, "makeimage:lora": 40, "makeimage:zimage": 62,
                 "makeimage:chroma": 122, "makevideo": 70,
-                "makevideo:draft": 40, "makesound": 120, "makesound:music": 30, "make3d": 750,
-                "make3d:prop": 650, "make3d:options": 35, "art3d": 700, "art3d:stop": 280,
+                "makevideo:draft": 40, "makesound": 120, "makesound:music": 30, "make3d": 960,
+                "make3d:prop": 650, "make3d:options": 35, "art3d": 910, "art3d:stop": 280,
                 "storyboard:new": 1800, "storyboard:frames": 110, "storyboard:render": 1800,
                 "storyboard:render:draft": 600, "storyboard:join": 20, "storyboard:join:draft": 15,
-                "make2d:new": 35, "make2d:sprites": 330, "make2d:portrait": 420, "make2d:pack": 20,
+                "make2d:new": 35, "make2d:sprites": 90, "make2d:portrait": 420, "make2d:pack": 20,
                 "charlora:dataset": 1500, "charlora:caption": 150, "charlora:train": 9.6, "charlora:train:zimage": 10.9,
                 "charlora:train:chroma": 20.5, "charlora:install": 5}
+
+
+_sprite_sets = None
+
+
+def sprite_sets():
+    """make2d's built-in SETS and DEFAULT_SETS, read from its source (importing it runs its CLI)."""
+    global _sprite_sets
+    if _sprite_sets is None:
+        import ast
+        ns = {}
+        tree = ast.parse(open(os.path.join(TOOLS, "make2d.py")).read())
+        for n in tree.body:
+            names = [getattr(t, "id", "") for t in n.targets] if isinstance(n, ast.Assign) else []
+            if any(x in ("SETS", "DEFAULT_SETS", "SET_GROUPS") or x.startswith("WALK_") for x in names):
+                exec(compile(ast.Module([n], []), "make2d.py", "exec"), ns)   # (SETS uses the WALK_ names)
+            if "DEFAULT_SETS" in names:
+                break
+        _sprite_sets = (ns.get("SETS", {}), ns.get("DEFAULT_SETS", []), ns.get("SET_GROUPS", {}))
+    return _sprite_sets
+
+
+def sprite_frames(argv):
+    """How many frames a make2d sprites job will draw (the sprite base counts as one), for its ETA."""
+    val = lambda flag: argv[argv.index(flag) + 1] if flag in argv[:-1] else None
+    if "--add" in argv:
+        return int(val("--frames") or 4)
+    name = argv[argv.index("sprites") + 1]
+    d = os.path.join(OUT, "2d", name)
+    try:
+        c = json.load(open(os.path.join(d, "character.json")))
+    except (OSError, ValueError):
+        c = {}
+    sets, default, groups = sprite_sets()
+    wanted = []
+    for s in (val("--sets") or ",".join(default)).split(","):
+        for s in groups.get(s, [s]):
+            src = sets.get(s, {}).get("mirror")
+            wanted += [x for x in (src, s) if x and x not in wanted]
+    n = 0
+    for s in wanted:
+        info = (c.get("sets") or {}).get(s) or sets.get(s) or {}
+        if info.get("procedural") or sets.get(s, {}).get("procedural"):
+            continue   # made in seconds from what's drawn, not drawn itself
+        if sets.get(s, {}).get("view") and not info.get("prompt") and (
+                not os.path.exists(os.path.join(d, "sprites", s, "base.png")) or ("--redraw" in argv and not val("--only"))):
+            n += 1   # this direction's standing base
+        frames = len(info.get("frames") or [])
+        if val("--only"):
+            n += len(val("--only").split(","))
+        elif "--redraw" in argv:
+            n += frames
+        else:
+            n += sum(not os.path.exists(os.path.join(d, "sprites", s, f"raw-{i:02d}.png")) for i in range(1, frames + 1))
+    return max(n + ("--new-base" in argv or not os.path.exists(os.path.join(d, "sprite-base.png"))), 1)
+
+
+def frames_in_log(jid):
+    """Frames a finished sprites job drew, counted from its log (jobs from before "units" was stored)."""
+    try:
+        log = open(os.path.join(JOBS_DIR, jid, "log.txt")).read()
+    except OSError:
+        return None
+    n = len(re.findall(r"^  frame \d+: (?!already drawn)", log, re.M)) + log.count("== sprite base")
+    return n or None
 
 
 def job_kind(j):
@@ -688,6 +753,13 @@ def job_kind(j):
     elif t == "charlora" and sub == "train":   # per step; about 10 min of loading and test pictures on top
         kind += ":" + val("--base", "flux") if val("--base", "flux") != "flux" else ""
         size = num("--steps", 1250) + 60
+    elif t == "make2d" and sub == "sprites":   # per frame drawn
+        if not j.get("units"):   # jobs from before "units" was stored
+            try:
+                j["units"] = frames_in_log(j["id"]) if j.get("status") == "done" else sprite_frames(a)
+            except (ValueError, IndexError, OSError):
+                pass
+        size = j.get("units") or 1
     elif t == "make2d" and sub == "new":
         size = 0 if "--image" in a else num("--options", 1)
     return kind, max(size, 0.2)
@@ -777,6 +849,11 @@ class Jobs:
         j = {"id": jid, "tool": tool, "script": script, "args": argv, "title": title[:160],
              "outdir": outdir, "form": {k: v for k, v in form.items() if not isinstance(v, (dict, list))},
              "status": "queued", "created": time.time(), "started": None, "ended": None, "code": None}
+        if script == "make2d" and argv and argv[0] == "sprites":
+            try:
+                j["units"] = sprite_frames(argv)
+            except (ValueError, IndexError, OSError):
+                pass
         with self.lock:
             self.jobs[jid] = j
             self._changed(j)
@@ -1131,7 +1208,7 @@ def char_info(name):
             continue
         hd = os.path.join(sd, "hd")
         sets[s] = {"label": info.get("label", s), "fps": info.get("fps", 10), "frames": info.get("frames", []),
-                   "prompt": info.get("prompt"), "checks": info.get("checks", {}),
+                   "prompt": info.get("prompt"), "checks": info.get("checks", {}), "procedural": bool(info.get("procedural")),
                    "count": len([f for f in os.listdir(hd) if f.endswith(".png")]) if os.path.isdir(hd) else 0,
                    "drawn": sorted(int(m.group(1)) for f in os.listdir(sd) if (m := re.fullmatch(r"raw-(\d+)\.png", f))),
                    "sizes": sorted(int(x) for x in os.listdir(sd) if x.isdigit()),
@@ -1187,10 +1264,12 @@ def uninstall_lora(name):
 
 def lora_train_files(meta):
     """What training left in ~/apps/lora-train for this LoRA: output folders (checkpoints, test
-    pictures, optimizer state), its config and log."""
+    pictures, optimizer state), its config and log, and an old-style training set that
+    migrate_legacy() would otherwise bring the project back from."""
     od = loras.output_dir(meta)
     return [p for p in (od, od + ".old", os.path.join(loras.TRAIN, "configs", f"{meta['name']}.yaml"),
-                        os.path.join(loras.TRAIN, f"train-{meta['name']}.log")) if os.path.exists(p)]
+                        os.path.join(loras.TRAIN, f"train-{meta['name']}.log"),
+                        os.path.join(loras.TRAIN, "data", meta["name"])) if os.path.exists(p)]
 
 
 def du(path):
