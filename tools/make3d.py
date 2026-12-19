@@ -12,6 +12,9 @@ Examples:
   make3d "an old fisherman" --preset npc        # 12k tris, 1024 textures
   make3d "a stone watchtower" --preset structure-complex
   make3d "a knight" --options 4          # just make 4 concepts to choose from
+  make3d "a swordswoman in a red coat" --style anime     # also realistic, cartoon, painted
+  make3d "a ranger" --style "gritty dark fantasy oil painting"   # or describe a look
+  make3d "a ranger" --lora inkwash       # a style LoRA trained with charlora
   make3d --image my-concept.png --name hero   # start from your own image
   make3d --raw ~/3d/out/hero/raw.glb --name hero   # redo only the Blender steps
 
@@ -22,26 +25,70 @@ import argparse, os, re, shutil, subprocess, sys, time
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
 import lemon  # noqa: E402
+import loras  # noqa: E402
+import styles  # noqa: E402
 import progress  # noqa: E402
 from presets import PRESETS, DEFAULTS  # noqa: E402
 
 HOME3D = os.path.dirname(TOOLS)   # the repo root
 BLENDER = os.environ.get("BLENDER") or os.path.expanduser("~/apps/blender/blender")
 
-STYLE = ("Flat even studio lighting, matte colours, no reflections, no specular highlights, "
-         "no shadows. Plain flat white background, no text, no watermark. "
-         "3D game asset concept, clean readable shapes.")
-HANDS = ("Hands are very important: both hands open and flat, palms turned as in the reference, all five "
-         "fingers on each hand spread wide apart like a starfish, with a clear visible gap of "
-         "background between every finger and between the thumb and the index finger. Hands are "
-         "empty, not holding anything, not clenched, not curled. If wearing gloves or gauntlets, "
-         "they have five separate fingers, never mittens. ")
-CHARACTER = ("Redraw the mannequin in the reference image as {desc}. Keep exactly the same pose, "
-             "body proportions, camera angle and framing: front view, full body from head to feet, "
-             "arms held away from the body exactly as in the reference, all five fingers on each "
-             "hand spread apart and clearly separated. " + HANDS + STYLE)
-PROP = ("{desc}, a single object shown whole and centered, three-quarter view from slightly "
-        "above. " + STYLE)
+# The rigger finds each finger from the gaps between them in the mesh, so the fingers must not
+# touch; but asking for a "starfish" spread made Flux draw oversized, splayed, stretched hands.
+HANDS = ("Hands: both hands open and relaxed, palms turned as in the reference, with natural "
+         "anatomy: normal hand size and finger length in proportion to the body, never oversized or "
+         "stretched. The fingers are straight and slightly apart, with a small visible gap of "
+         "background between neighbouring fingers and between the thumb and the index finger, "
+         "not splayed wide. Hands are empty, not holding anything, not clenched, not curled. If "
+         "wearing gloves or gauntlets, they have five separate fingers, never mittens. ")
+# --hands natural: for stills, renders and prints, where finger bones don't matter. Fingers may
+# touch, so the rigger may give a hand no finger bones (it still bends at the wrist).
+HANDS_NATURAL = ("Hands: relaxed and natural, as a person standing at ease holds them, fingers "
+                 "gently together and slightly curved, natural size in proportion to the body. "
+                 "Hands are empty. ")
+HAND_MODES = {"separate": HANDS, "natural": HANDS_NATURAL}
+
+
+def hands_text(mode=None):
+    return HAND_MODES[mode or "separate"]
+
+
+def character_prompt(desc, style=None, extra="", hands=None):
+    """Flux prompt that redraws the pose template as the character, in a style (see styles.py)."""
+    look, same_body = styles.resolve(style)
+    keep = ("pose, body proportions, camera angle and framing" if same_body else
+            "pose, camera angle and framing (the body's proportions may follow the art style)")
+    return (f"Redraw the mannequin in the reference image as {desc}. Keep exactly the same {keep}: "
+            "front view, full body from head to feet, arms held away from the body exactly as in the "
+            "reference. " + hands_text(hands) + styles.LIGHTING + " " + look + extra)
+
+
+def prop_prompt(desc, style=None, extra=""):
+    look, _ = styles.resolve(style)
+    return (f"{desc}, a single object shown whole and centered, three-quarter view from slightly "
+            "above. " + styles.LIGHTING + " " + look + extra)
+
+
+def style_lora(name, weight=None):
+    """(sd-cli LoRA list, prompt addition) for a style LoRA, or ([], "") for none."""
+    if not name:
+        return [], ""
+    info = loras.installed(name)
+    loras.check_use(info, "flux")   # raises ValueError
+    if info["kind"] != "style":
+        raise ValueError(f"{name} is a {info['kind']} LoRA; make3d takes style LoRAs only")
+    w = weight if weight is not None else info["weight"]
+    return [(name, w)], f" In {info['trigger']} style."
+
+
+def draw(prompt, images, size, seed, lora_list):
+    """One concept PNG: Lemonade's Flux, or sd-cli when a LoRA is applied."""
+    if lora_list:
+        import fluxcli
+        return fluxcli.edit_image(prompt, images, size=size, seed=seed, loras=lora_list)[0]
+    if images:
+        return lemon.edit_image(prompt, images, size=size, seed=seed)[0]
+    return lemon.generate_image(prompt, size=size, seed=seed)[0]
 
 
 def log(msg):
@@ -73,6 +120,13 @@ def main():
     ap.add_argument("--template",
                     help="pose template in ~/3d/templates (a-pose-male, a-pose-female, "
                          "a-pose-stocky, t-pose-male, ...) or a path to an image (default a-pose-male)")
+    ap.add_argument("--hands", choices=list(HAND_MODES), default="separate",
+                    help="separate: fingers apart so each gets a bone (games, animation; default). "
+                         "natural: relaxed hands for stills and prints; fingers may not be rigged")
+    ap.add_argument("--style", help="look of the concept, so of the model: " + ", ".join(styles.STYLES)
+                    + ' (default game), or describe one, e.g. "dark fantasy oil painting"')
+    ap.add_argument("--lora", help="a style LoRA from models/flux2/loras (see charlora); slower: draws with sd-cli")
+    ap.add_argument("--lora-weight", type=float, help="LoRA strength (default: the one it was installed with)")
     ap.add_argument("--image", help="skip concept generation and use this image")
     ap.add_argument("--raw", help="skip concept and TRELLIS; reprocess this raw .glb")
     ap.add_argument("--options", type=int, default=1,
@@ -94,6 +148,10 @@ def main():
         if getattr(a, k) is None:
             setattr(a, k, p.get(k) or DEFAULTS.get(k))
     a.template = a.template or p.get("template") or "a-pose-male"
+    try:
+        lora_list, lora_text = style_lora(a.lora, a.lora_weight)
+    except ValueError as e:
+        ap.error(str(e))
     if p:
         log(f"preset {a.preset} ({p['label']}): {a.tris} tris, {a.tex} textures, "
             f"{'prop, no rig' if a.prop else 'character'}")
@@ -122,16 +180,21 @@ def main():
         if os.path.abspath(a.image) != os.path.abspath(concept):
             shutil.copy(a.image, concept)
     else:
+        look = f"style {styles.label(a.style)}" + (f" + LoRA {a.lora}" if a.lora else "")
         if a.prop:
-            log(f"concept: generating {a.options} image(s) with Flux")
-            make = lambda seed: lemon.generate_image(PROP.format(desc=a.description), size="1024x1024", seed=seed)[0]
+            log(f"concept: generating {a.options} image(s) with Flux, {look}")
+            prompt = prop_prompt(a.description, a.style, lora_text)
+            make = lambda seed: draw(prompt, [], "1024x1024", seed, lora_list)
         else:
             tpl = a.template if os.path.exists(a.template) else os.path.join(HOME3D, "templates", f"{a.template}.png")
             if not os.path.exists(tpl):
                 sys.exit(f"template not found: {tpl}")
             size = "1024x1024" if "t-pose" in os.path.basename(tpl) else "640x1024"
-            log(f"concept: drawing over template {os.path.basename(tpl)} with Flux")
-            make = lambda seed: lemon.edit_image(CHARACTER.format(desc=a.description), [tpl], size=size, seed=seed)[0]
+            log(f"concept: drawing over template {os.path.basename(tpl)} with Flux, {look}")
+            prompt = character_prompt(a.description, a.style, lora_text, a.hands)
+            make = lambda seed: draw(prompt, [tpl], size, seed, lora_list)
+        with open(os.path.join(out, "concept-prompt.txt"), "w") as f:
+            f.write(prompt + "\n")
         if a.options > 1:
             for i in range(a.options):
                 progress.report(i / a.options, f"concept option {i + 1} of {a.options}")

@@ -133,6 +133,56 @@ the height defaults are only a starting point.
   Real game levels build large structures from modular, tiling pieces, so for a castle
   make the pieces (wall, tower, gate) separately.
 
+### Hands: `--hands`
+
+By default (`--hands separate`) the concept shows the fingers slightly apart, because the
+rigger finds each finger from the gaps between them, and every finger then gets a bone.
+That suits games and animation. For stills, renders and prints, `--hands natural` draws
+relaxed hands with the fingers together. They look more natural, but a hand whose fingers
+touch may get no finger bones (it still bends at the wrist). The setting is under Advanced
+on the portal's 3D model page.
+
+### Styles: `--style`
+
+The model looks like its concept image: TRELLIS copies the concept's shapes and colours.
+By default the concept is drawn as a clean, matte "3D game asset", so everything comes
+out in that one smooth look. Pick another look:
+
+```sh
+make3d "a swordswoman in a red coat" --style anime
+make3d "an old fisherman with a pipe" --style realistic
+make3d "a goblin tinkerer" --style cartoon --template a-pose-stocky
+make3d "a dwarf warrior" --style painted
+make3d "a plague doctor" --style "gritty dark fantasy, oil painting"   # describe any look
+make3d "a knight" --lora inkwash          # a style LoRA trained with charlora
+art3d my-anime-art.png --style art        # keep your own art's style
+```
+
+| Style | Look |
+|---|---|
+| `game` (default) | Clean, matte, slightly toy-like game asset |
+| `realistic` | Photo-real people, skin, fabric and materials |
+| `anime` | Cel-shaded anime game character, flat colours, outlines |
+| `cartoon` | Animated-film look: bigger head and eyes, rounded shapes |
+| `painted` | Hand-painted fantasy: chunky shapes, painterly textures |
+
+- Only the look changes. The lighting stays flat with a white background, because light
+  and shadow in the concept would be baked into the textures. The pose stays the template's,
+  because the rigger needs it. `anime`, `cartoon`, `painted` and typed styles may change the
+  body's proportions; `game` and `realistic` keep the template's.
+- TRELLIS smooths small details and the textures are 2048 px for the whole body, so a
+  realistic face is softer than in the concept image, and anime outlines can come out thin or
+  patchy. Compare the concept with `preview.png`, and use `--options 4` to pick a good
+  concept first.
+- `--lora` takes **style** LoRAs only and draws with `sd-cli` (slower than Lemonade). Make one
+  with `charlora` or the portal's Library › LoRAs (New LoRA › Style, 20–40 pictures in one look showing
+  different subjects, about 3 hours); it installs itself. A downloaded LoRA works only if it was
+  made for FLUX.2 Klein 4B: copy it to `models/flux2/loras/<name>.safetensors` with a `<name>.json`
+  of `{"kind": "style", "trigger": "<its trigger word>"}`.
+- The prompt used is saved as `concept-prompt.txt` next to `concept.png`.
+- In the portal: the **Style** menu on the 3D model page. It lists the presets, then your
+  style LoRAs, then *Custom…* for a typed look.
+
 ## From your own art: `art3d`
 
 ```sh
@@ -425,7 +475,7 @@ What works and what doesn't:
 
 ## Pictures: `makeimage`
 
-Plain text to image with Flux: scenes, props, backgrounds, posters (the portal's **2D** tab).
+Plain text to image with Flux: scenes, props, backgrounds, posters (the portal's **Images** page).
 About 30 seconds an image; the seed is random unless you set one, and every image's prompt and
 seed are kept in `images.json`.
 
@@ -461,7 +511,7 @@ from this*.
 ## Pictures to prompts: `annotate`
 
 The vision chat model describes an image as a prompt for one of the other tools (the portal's
-**Annotate** tab). A few seconds; in the portal it runs straight away, not in the job queue.
+**Images › Describe a picture**). A few seconds; in the portal it runs straight away, not in the job queue.
 
 ```sh
 annotate photo.png                        # --for 2d: a Text to 2D prompt that redraws the picture
@@ -473,8 +523,8 @@ annotate scene.png --detail short --focus "only the woman on the left"   # short
 ```
 
 In the portal you can drop, paste (Ctrl+V) or pick a library image (every library image also has
-an *annotate* link), edit the result, copy it, send it to 2D, 3D, Video or Storyboard with the
-field filled in, or *Test it*: Text to 2D draws the description at the original's shape and shows
+an *annotate* link), edit the result, copy it, send it to Images, 3D model, Video or Storyboard with the
+field filled in, or *Test it*: Images draws the description at the original's shape and shows
 the two side by side. It uses whichever chat model Settings has chosen (standard or uncensored).
 
 ## LoRAs: `charlora`
@@ -626,7 +676,7 @@ out bitsandbytes (CUDA only; the config uses plain AdamW) and torchcodec (video 
 
 Concept art, platformer sprite sets at classic sizes, and visual-novel portraits you build from
 interchangeable eyes, noses and mouths. Everything goes in `out/2d/<name>/`; in the portal it's
-the **2D** page.
+the **2D characters** page.
 
 ```sh
 make2d new hero "a young adventurer with spiky red hair and a green hooded tunic" --style anime
@@ -688,6 +738,36 @@ boxes (corner to resize): on outline 1 that cuts the parts again. *Save* puts th
 `portrait/export/<name>.png` and remembers the choices (click a saved one to load it); *Save every
 expression* does each expression's eyes and mouth on the chosen outline. *Download all* or the zip
 links give the sprites, the portrait or everything.
+
+## Voice avatars for Open WebUI: `makevrm`
+
+```sh
+makevrm knight                  # out/knight/knight.vrm, in a few seconds
+makevrm knight --mouth 1.4      # open the jaw wider
+makevrm knight --no-mouth       # no lip sync
+```
+
+Turns a rigged character from `make3d` or `art3d` into a VRM 1.0 avatar, the format
+Open WebUI shows instead of the voice orb in voice calls (Standard and Realtime). Upload it in
+Open WebUI under **Workspace › Models › edit a model › Voice avatar**. In the portal, open
+the model in the library and press **Make voice avatar**. The `.vrm` should also load in other
+VRM 1.0 apps, but only Open WebUI's checks have been run on it.
+
+- **T-pose rest.** VRM players expect a T-pose and put the arms down themselves, so the
+  arms are raised into a T-pose, and that becomes the rest pose. The model's own `.glb`/`.fbx` stay in A-pose.
+- **Mouth.** TRELLIS meshes have no separate lips or mouth inside, so the mouth is a jaw
+  drop: the chin and lower lip swing down around a hinge placed from the face landmarks
+  the rigger found. It's bound to the VRM `aa` expression, which Open WebUI drives from
+  the speech volume. Helmets and masks move with the jaw too. `--no-mouth` leaves it out,
+  and Open WebUI then moves the body to the speech instead.
+- **No blinking or eye movement.** The meshes have no eyelids or eye bones, so Open
+  WebUI says "This avatar has no blink expressions"; that's expected.
+- `<name>-vrm.png` shows the T-pose and the face with the mouth closed and open
+  (as far as Open WebUI opens it). Check the arms and the jaw there.
+- Open WebUI limits avatars to 25 MiB. A default 30k-triangle model with 2048 textures
+  comes out at 7–10 MiB.
+- The VRM licence fields say personal, non-commercial use by the author; edit them in a
+  VRM editor if you'll share the avatar.
 
 ## Music and sound effects: `makesound`
 
@@ -774,16 +854,22 @@ systemctl --user start make3d-portal
 
 Then open `http://localhost:7870/` on this machine.
 
-- **Text to 3D and Art to 3D.** Text to 3D always draws its own concept from your
-  description, with characters in an A-pose. Art to 3D starts from an image and asks what it is:
+- **Layout.** The menu has one item per thing you make (3D model, Images, 2D characters,
+  Video, Sound), then Library, Jobs and Settings. A switch at the top of a page picks how
+  you make it (3D model: from a description or from an image; Images: draw or describe a
+  picture; Video: one clip, plan a storyboard, render a storyboard; Library: files or LoRAs).
+  Forms show only the settings that change what you get; the rest are under **Advanced**,
+  which stays closed but lists what you changed in it.
+- **3D model.** *From a description* always draws its own concept, with characters in an
+  A-pose. *From an image* asks what the image is:
   - a character in any pose: redrawn onto a pose template, as with `art3d`
   - a character already in an A- or T-pose: used as-is
   - an object or structure: used as-is
 
-  Concept and pose options (from "Concept options", or "Stop after the pose candidates")
-  each get a **Make 3D from this** button, which opens Art to 3D with that image already chosen.
+  Concept and pose variations (Advanced › Variations, or "Stop after the pose candidates")
+  each get a **Make 3D from this** button, which opens *From an image* with it already chosen.
 - **Video from a prompt or a storyboard.** The Video page makes one clip from a prompt, or
-  switch to *From a storyboard* to render one of your storyboards into a multi-shot scene.
+  switch to *Render a storyboard* to render one of your storyboards into a multi-shot scene.
   That tab shows its keyframes and warns about missing or WEAK ones, with the same render options
   as the storyboard page (shots mode: draft, takes, re-render shots, music bed, ambience;
   continuous mode: draft, keyframe strength, re-render segments, music bed).
@@ -872,9 +958,12 @@ If the service should keep running while you're logged out, run
 | `makesound.py` | system Python | Music and sound effects via Lemonade (the `makesound` command) |
 | `portal.py` | system Python | Web portal for all of the above (the `portal` command; page in `portal/`) |
 | `lemon.py` | system Python | Calls Lemonade: Flux generate/edit, TRELLIS |
+| `styles.py` | system Python | The `--style` looks for make3d and art3d concept prompts |
 | `img2glb.py` | system Python | Just image → raw .glb |
 | `gameready.py` | Blender | Scale, voxel rebuild, decimate, xatlas UVs, texture transfer, export |
 | `rig.py` | Blender | Skeleton, finger detection, skin weights, export |
+| `makevrm.py` | system Python | Rigged model → Open WebUI voice avatar (the `makevrm` command) |
+| `vrm_export.py` | Blender | T-pose rest, jaw shape key, VRM 1.0 humanoid and expressions, check render |
 | `detect_joints.py` | `~/3d/venv` | MediaPipe body/hand joints on an image |
 | `xatlas_unwrap.py` | `~/3d/venv` | Overlap-free UV unwrap |
 | `preview.py` | Blender | 4-view turnaround render |

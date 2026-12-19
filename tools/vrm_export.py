@@ -1,0 +1,390 @@
+"""Turn a rigged make3d character into a VRM 1.0 voice avatar (Open WebUI voice calls,
+VTuber apps, anything built on three-vrm).
+
+What it does to the rigged .blend:
+  1. Re-poses the arms into a T-pose and makes that the rest pose. VRM players assume a
+     T-pose rest; Open WebUI swings the upper arms ~80 degrees down from it, so an A-pose
+     rest would bury the arms in the body.
+  2. Adds a jaw-drop shape key bound to the VRM "aa" expression, placed from the face
+     landmarks the rigger found (<name>-joints.json), so the mouth follows speech.
+  3. Exports a GLB and adds the VRMC_vrm extension: humanoid bone map (Mixamo names ->
+     VRM bones), the mouth expressions and the avatar's metadata.
+  4. Renders <name>-vrm.png: the T-pose and the face with the mouth closed and open.
+
+Usage:
+  ~/apps/blender/blender -b --factory-startup --python-exit-code 1 \
+      --python ~/3d/tools/vrm_export.py -- MODEL_DIR [--name NAME] [--out FILE.vrm]
+      [--mouth 1.0] [--no-mouth] [--author NAME]
+"""
+import argparse, json, math, os, struct, sys, time
+import bpy
+import numpy as np
+from mathutils import Matrix, Vector
+from mathutils.bvhtree import BVHTree
+
+argv = sys.argv[sys.argv.index("--") + 1:]
+ap = argparse.ArgumentParser()
+ap.add_argument("model_dir")
+ap.add_argument("--name")
+ap.add_argument("--out")
+ap.add_argument("--mouth", type=float, default=1.0, help="how far the jaw opens (1 = about 18 degrees)")
+ap.add_argument("--no-mouth", action="store_true")
+ap.add_argument("--author", default="make3d")
+a = ap.parse_args(argv)
+mdir = os.path.abspath(a.model_dir)
+name = a.name or os.path.basename(mdir.rstrip("/"))
+out_vrm = os.path.abspath(a.out or os.path.join(mdir, f"{name}.vrm"))
+t0 = time.time()
+
+MAX_BYTES = 25 * 1024 * 1024   # Open WebUI's limit (utils/voice_avatar.py)
+
+
+def log(msg):
+    print(f"[vrm {time.time() - t0:6.1f}s] {msg}", flush=True)
+
+
+def select_only(*objs, active=None):
+    if bpy.context.object and bpy.context.object.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in objs:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = active or objs[0]
+
+
+def smoothstep(e0, e1, x):
+    t = np.clip((x - e0) / (e1 - e0), 0.0, 1.0)
+    return t * t * (3 - 2 * t)
+
+
+# ------------------------------------------------------------------ open
+blend = os.path.join(mdir, f"{name}.blend")
+if not os.path.isfile(blend):
+    sys.exit(f"no {blend}: make the model with make3d or art3d first")
+bpy.ops.wm.open_mainfile(filepath=blend)
+rigs = [o for o in bpy.data.objects if o.type == "ARMATURE"]
+if not rigs:
+    sys.exit("this model has no skeleton (a prop, creature or --no-rig): only rigged characters can be voice avatars")
+rig = rigs[0]
+bodies = [o for o in bpy.data.objects if o.type == "MESH" and o.find_armature() is rig]
+if not bodies:
+    sys.exit("no mesh is skinned to the skeleton")
+body = bodies[0]
+for o in bodies[1:]:   # one mesh, so the mouth expression binds to one node
+    select_only(body, o, active=body)
+    bpy.ops.object.join()
+bones = {b.name for b in rig.data.bones}
+need = ["Hips", "Spine", "Head", "LeftArm", "RightArm", "LeftForeArm", "RightForeArm"]
+missing = [b for b in need if b not in bones]
+if missing:
+    sys.exit(f"the skeleton is missing {', '.join(missing)}: was it made by make3d's rigger?")
+if body.data.shape_keys:
+    sys.exit("the mesh already has shape keys; re-run from the original make3d .blend")
+
+V = np.array([v.co[:] for v in body.data.vertices])
+lo, hi = V.min(0), V.max(0)
+height = hi[2] - lo[2]
+log(f"opened {name}: {len(V):,} vertices, {len(bones)} bones, {height:.2f} m tall")
+
+# --------------------------------------------- face landmarks (before posing)
+# The rigger rendered the un-posed mesh from the front with an orthographic camera framed on
+# its bounds and saved where MediaPipe found the face; recover the same framing here.
+face = None
+jpath = os.path.join(mdir, f"{name}-joints.json")
+if not a.no_mouth:
+    if not os.path.isfile(jpath):
+        log(f"no {os.path.basename(jpath)}: skipping the mouth (speech will use body motion only)")
+    else:
+        J = json.load(open(jpath))["body"]
+        S = max(hi[0] - lo[0], height) * 1.1
+        cx, cz = (lo[0] + hi[0]) / 2, (lo[2] + hi[2]) / 2
+        bvh = BVHTree.FromPolygons([v.co.copy() for v in body.data.vertices],
+                                   [p.vertices[:] for p in body.data.polygons])
+
+        def xz(*names):
+            u = sum(J[n][0] for n in names) / len(names)
+            v = sum(J[n][1] for n in names) / len(names)
+            return cx + (u - 0.5) * S, cz + (0.5 - v) * S
+
+        def front_hit(x, z):
+            return bvh.ray_cast(Vector((x, lo[1] - 1, z)), Vector((0, 1, 0)))[0]
+
+        mx, mz = xz("mouth_l", "mouth_r")
+        ez = xz("l_eye", "r_eye")[1]
+        lx, rx = xz("l_ear")[0], xz("r_ear")[0]
+        mouth = front_hit(mx, mz)
+        conf = min(J[n][2] for n in ("mouth_l", "mouth_r", "l_eye", "r_eye"))
+        d = ez - mz
+        if mouth is None or d <= 0.01 * height or conf < 0.5:
+            log("couldn't place the mouth on this model; skipping it (speech will use body motion only)")
+        else:
+            # Head depth from the mesh between the chin and the eyes (a ray's exit point is
+            # unreliable: TRELLIS meshes often have inner surfaces). The jaw hinge sits just in
+            # front of the ear, a little over half-way back.
+            band = (np.abs(V[:, 0] - mx) < abs(lx - rx) * 0.6) & (V[:, 2] > mz - d) & (V[:, 2] < ez + 0.5 * d)
+            back_y = np.percentile(V[band, 1], 98) if band.sum() > 10 else mouth.y + 3 * d
+            face = {"mouth": mouth, "d": d, "eye_z": ez,
+                    "mouth_half": abs(xz("mouth_l")[0] - xz("mouth_r")[0]) / 2,
+                    "jaw_half": abs(lx - rx) / 2,
+                    "pivot": Vector((mx, mouth.y + 0.55 * max(back_y - mouth.y, 2 * d), mz + 0.4 * d))}
+            log(f"mouth at {mouth.x:+.3f}, {mouth.y:+.3f}, {mouth.z:.3f} m "
+                f"(eyes {d * 100:.1f} cm above it)")
+
+# ------------------------------------------------------------------ T-pose
+select_only(rig)
+bpy.ops.object.mode_set(mode="POSE")
+for pb in rig.pose.bones:
+    pb.matrix_basis = Matrix()
+bpy.context.view_layer.update()
+rig_inv = rig.matrix_world.inverted()
+
+
+def aim(pb, direction):
+    """Rotate a pose bone about its head so it points along a world direction."""
+    bpy.context.view_layer.update()
+    cur = rig.matrix_world.to_3x3() @ (pb.tail - pb.head)
+    q = cur.rotation_difference(direction)
+    if abs(q.angle) < 1e-4:
+        return 0.0
+    head = pb.head.copy()
+    rot = (rig_inv.to_3x3() @ q.to_matrix() @ rig.matrix_world.to_3x3()).to_4x4()
+    pb.matrix = Matrix.Translation(head) @ rot @ Matrix.Translation(-head) @ pb.matrix
+    return math.degrees(q.angle)
+
+
+raised = []
+for side, sx in (("Left", 1), ("Right", -1)):   # the character faces -Y, so its left is +X
+    across = Vector((sx, 0, 0))
+    raised.append(aim(rig.pose.bones[f"{side}Arm"], across))
+    for b in (f"{side}ForeArm", f"{side}Hand"):
+        if b in bones:
+            aim(rig.pose.bones[b], across)
+bpy.context.view_layer.update()
+log(f"arms raised {raised[0]:.0f} / {raised[1]:.0f} degrees into a T-pose")
+
+# Bake the pose into the mesh and make it the skeleton's rest pose
+bpy.ops.object.mode_set(mode="OBJECT")
+mod = next(m for m in body.modifiers if m.type == "ARMATURE")
+mod_name = mod.name
+select_only(body)
+bpy.ops.object.modifier_apply(modifier=mod_name)
+select_only(rig)
+bpy.ops.object.mode_set(mode="POSE")
+bpy.ops.pose.select_all(action="SELECT")
+bpy.ops.pose.armature_apply(selected=False)
+bpy.ops.object.mode_set(mode="OBJECT")
+mod = body.modifiers.new(mod_name, "ARMATURE")
+mod.object = rig
+if body.modifiers[0] != mod:   # keep the armature modifier first, as it was
+    select_only(body)
+    bpy.ops.object.modifier_move_to_index(modifier=mod.name, index=0)
+
+# ------------------------------------------------------------------ mouth
+if face:
+    V = np.array([v.co[:] for v in body.data.vertices])   # head verts don't move in the T-pose
+    m, d, pv = face["mouth"], face["d"], face["pivot"]
+    head_g = body.vertex_groups.get("Head")
+    hw = np.zeros(len(V))
+    if head_g:
+        gi = head_g.index
+        for v in body.data.vertices:
+            for g in v.groups:
+                if g.group == gi:
+                    hw[v.index] = g.weight
+    x, y, z = V[:, 0], V[:, 1], V[:, 2]
+    # The jaw is everything below a plane through the lips and the hinge, in front of the
+    # hinge: the cut rises from the lip line towards the hinge as it goes back into the cheeks.
+    back = np.clip((y - m.y) / max(pv.y - m.y, 1e-4), 0, 1)
+    cut = m.z + (pv.z - m.z) * back - 0.02 * d
+    w = smoothstep(cut + 0.02 * d, cut - 0.22 * d, z)               # 0 on the upper lip, 1 below
+    w *= 1 - smoothstep(face["mouth_half"] * 1.4, max(face["jaw_half"], face["mouth_half"] * 2) * 1.05,
+                        np.abs(x - m.x))                            # across the face
+    w *= 1 - smoothstep(pv.y - 0.2 * d, pv.y + 0.3 * d, y)           # front of the head only
+    w *= smoothstep(m.z - 2.4 * d, m.z - 1.6 * d, z)                 # not the chest under a beard
+    w *= smoothstep(0.25, 0.7, hw) if head_g else 1                  # the neck stays put
+    angle = math.radians(18) * a.mouth
+    moved = int((w > 0.05).sum())
+    if moved < 20:
+        log("the mouth region has almost no vertices; skipping it")
+        face = None
+    else:
+        body.shape_key_add(name="Basis", from_mix=False)
+        sk = body.shape_key_add(name="aa", from_mix=False)
+        rel = V - np.array(pv[:])
+        ang = angle * w
+        c, s = np.cos(ang), np.sin(ang)
+        # rotate about +X through the hinge: the chin (forward = -Y, down) swings down and back
+        ny = rel[:, 1] * c - rel[:, 2] * s
+        nz = rel[:, 1] * s + rel[:, 2] * c
+        newco = V.copy()
+        newco[:, 1] = ny + pv.y
+        newco[:, 2] = nz + pv.z
+        sk.data.foreach_set("co", newco.ravel())
+        drop = (V[:, 2] - newco[:, 2]).max()
+        log(f"jaw-drop shape key: {moved:,} vertices, chin drops up to {drop * 100:.1f} cm")
+
+# ------------------------------------------------------------------ export GLB
+tmp_glb = out_vrm + ".tmp.glb"
+select_only(body, rig, active=rig)
+bpy.ops.export_scene.gltf(filepath=tmp_glb, export_format="GLB", use_selection=True,
+                          export_animations=False, export_morph=True, export_morph_normal=False,
+                          export_skins=True, export_yup=True, export_apply=False)
+log("exported GLB")
+
+# ------------------------------------------------------------------ VRM extension
+raw = open(tmp_glb, "rb").read()
+os.remove(tmp_glb)
+magic, version, total = struct.unpack_from("<3I", raw)
+jlen, jtype = struct.unpack_from("<2I", raw, 12)
+gl = json.loads(raw[20:20 + jlen])
+blen, btype = struct.unpack_from("<2I", raw, 20 + jlen)
+bin_chunk = raw[28 + jlen:28 + jlen + blen]
+
+node_of = {n.get("name"): i for i, n in enumerate(gl["nodes"])}
+VRM_BONES = {"Hips": "hips", "Spine": "spine", "Spine1": "chest", "Spine2": "upperChest",
+             "Neck": "neck", "Head": "head"}
+for side, s in (("Left", "left"), ("Right", "right")):
+    VRM_BONES.update({f"{side}Shoulder": f"{s}Shoulder", f"{side}Arm": f"{s}UpperArm",
+                      f"{side}ForeArm": f"{s}LowerArm", f"{side}Hand": f"{s}Hand",
+                      f"{side}UpLeg": f"{s}UpperLeg", f"{side}Leg": f"{s}LowerLeg",
+                      f"{side}Foot": f"{s}Foot", f"{side}ToeBase": f"{s}Toes"})
+    for f, parts in (("Thumb", ("Metacarpal", "Proximal", "Distal")),
+                     ("Index", ("Proximal", "Intermediate", "Distal")),
+                     ("Middle", ("Proximal", "Intermediate", "Distal")),
+                     ("Ring", ("Proximal", "Intermediate", "Distal")),
+                     ("Pinky", ("Proximal", "Intermediate", "Distal"))):
+        vf = "Little" if f == "Pinky" else f
+        for i, p in enumerate(parts):
+            VRM_BONES[f"{side}Hand{f}{i + 1}"] = f"{s}{vf}{p}"
+human = {}
+for src, dst in VRM_BONES.items():
+    if src in node_of:
+        human[dst] = {"node": node_of[src]}
+# VRM needs a finger's earlier joints whenever it has a later one
+for s in ("left", "right"):
+    for f, parts in (("Thumb", ("Metacarpal", "Proximal", "Distal")),) + tuple(
+            (f, ("Proximal", "Intermediate", "Distal")) for f in ("Index", "Middle", "Ring", "Little")):
+        names = [f"{s}{f}{p}" for p in parts]
+        for i, n in enumerate(names):
+            if n in human and not all(m in human for m in names[:i]):
+                del human[n]
+for req in ("hips", "spine", "head", "leftUpperArm", "leftLowerArm", "leftHand", "rightUpperArm",
+            "rightLowerArm", "rightHand", "leftUpperLeg", "leftLowerLeg", "leftFoot",
+            "rightUpperLeg", "rightLowerLeg", "rightFoot"):
+    if req not in human:
+        sys.exit(f"exported skeleton has no {req} bone")
+
+vrm = {
+    "specVersion": "1.0",
+    "meta": {
+        "name": name, "version": "1", "authors": [a.author],
+        "licenseUrl": "https://vrm.dev/licenses/1.0/",
+        "avatarPermission": "onlyAuthor", "allowExcessivelyViolentUsage": False,
+        "allowExcessivelySexualUsage": False, "commercialUsage": "personalNonProfit",
+        "allowPoliticalOrReligiousUsage": False, "allowAntisocialOrHateUsage": False,
+        "creditNotation": "unnecessary", "allowRedistribution": False, "modification": "allowModification",
+    },
+    "humanoid": {"humanBones": human},
+}
+if face:
+    mesh_node = next(i for i, n in enumerate(gl["nodes"]) if "mesh" in n
+                     and "aa" in (gl["meshes"][n["mesh"]].get("extras", {}).get("targetNames") or []))
+    target = gl["meshes"][gl["nodes"][mesh_node]["mesh"]]["extras"]["targetNames"].index("aa")
+    # Open WebUI drives "aa" from the speech level; other players use the other vowels too,
+    # so they get the same jaw opened by different amounts.
+    vrm["expressions"] = {"preset": {
+        v: {"morphTargetBinds": [{"node": mesh_node, "index": target, "weight": wt}], "isBinary": False,
+            "overrideBlink": "none", "overrideLookAt": "none", "overrideMouth": "none"}
+        for v, wt in (("aa", 1.0), ("oh", 0.75), ("ou", 0.45), ("ee", 0.35), ("ih", 0.3))}}
+gl.setdefault("extensionsUsed", [])
+if "VRMC_vrm" not in gl["extensionsUsed"]:
+    gl["extensionsUsed"].append("VRMC_vrm")
+gl.setdefault("extensions", {})["VRMC_vrm"] = vrm
+gl.setdefault("asset", {})["generator"] = "make3d vrm_export.py + " + gl.get("asset", {}).get("generator", "")
+
+js = json.dumps(gl, separators=(",", ":")).encode()
+js += b" " * (-len(js) % 4)
+bin_chunk += b"\0" * (-len(bin_chunk) % 4)
+data = (struct.pack("<3I", 0x46546C67, 2, 12 + 8 + len(js) + 8 + len(bin_chunk))
+        + struct.pack("<2I", len(js), 0x4E4F534A) + js
+        + struct.pack("<2I", len(bin_chunk), 0x004E4942) + bin_chunk)
+if len(data) > MAX_BYTES:
+    log(f"warning: {len(data) / 2**20:.1f} MiB is over Open WebUI's 25 MiB avatar limit; "
+        "re-make the model with a smaller --tex")
+with open(out_vrm, "wb") as f:
+    f.write(data)
+log(f"wrote {out_vrm} ({len(data) / 2**20:.1f} MiB, {len(human)} humanoid bones, "
+    f"mouth {'yes' if face else 'no'})")
+
+# ------------------------------------------------------------------ check render
+scene = bpy.context.scene
+scene.render.engine = "BLENDER_EEVEE"
+scene.view_settings.view_transform = "Standard"
+scene.render.resolution_x, scene.render.resolution_y = 900, 900
+scene.render.film_transparent = False
+world = bpy.data.worlds.new("vrm-w")
+world.use_nodes = True
+world.node_tree.nodes["Background"].inputs[0].default_value = (0.35, 0.35, 0.37, 1)
+scene.world = world
+for o in list(scene.objects):
+    if o.type in {"LIGHT", "CAMERA"}:
+        bpy.data.objects.remove(o, do_unlink=True)
+for rot, energy in (((50, 0, 30), 3.0), ((60, 0, 210), 1.5)):
+    sun = bpy.data.objects.new("sun", bpy.data.lights.new("sun", "SUN"))
+    sun.data.energy = energy
+    sun.rotation_euler = [math.radians(v) for v in rot]
+    scene.collection.objects.link(sun)
+cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
+cam.data.type = "ORTHO"
+cam.rotation_euler = (math.radians(90), 0, 0)
+scene.collection.objects.link(cam)
+scene.camera = cam
+renders = []
+
+
+def shot(path, center, size, res):
+    scene.render.resolution_x = scene.render.resolution_y = res
+    cam.data.ortho_scale = size
+    cam.location = (center[0], lo[1] - 5 * height, center[1])
+    scene.render.filepath = path
+    bpy.ops.render.render(write_still=True)
+    renders.append(path)
+
+
+depsgraph_v = np.array([v.co[:] for v in body.data.vertices])
+blo, bhi = depsgraph_v.min(0), depsgraph_v.max(0)
+tmpdir = os.path.dirname(out_vrm)
+shot(os.path.join(tmpdir, ".vrm-tpose.png"), ((blo[0] + bhi[0]) / 2, (blo[2] + bhi[2]) / 2),
+     max(bhi[0] - blo[0], bhi[2] - blo[2]) * 1.05, 900)
+if face:
+    fc = (face["mouth"].x, face["mouth"].z + 0.4 * face["d"])
+    fs = face["d"] * 6.5
+    keys = body.data.shape_keys.key_blocks
+    keys["aa"].value = 0.0
+    shot(os.path.join(tmpdir, ".vrm-closed.png"), fc, fs, 450)
+    keys["aa"].value = 0.7   # the most Open WebUI opens it
+    shot(os.path.join(tmpdir, ".vrm-open.png"), fc, fs, 450)
+    keys["aa"].value = 0.0
+
+# Stitch: T-pose on the left, closed over open on the right
+imgs = [bpy.data.images.load(p) for p in renders]
+W = 900 + (450 if face else 0)
+sheet = np.zeros((900, W, 4), dtype=np.float32)
+def paste(img, x0, y0):   # y0 from the bottom (Blender images are stored bottom-up)
+    w, h = img.size
+    px = np.array(img.pixels[:], dtype=np.float32).reshape(h, w, 4)
+    sheet[y0:y0 + h, x0:x0 + w] = px
+paste(imgs[0], 0, 0)
+if face:
+    paste(imgs[2], 900, 0)     # open, bottom
+    paste(imgs[1], 900, 450)   # closed, top
+out_img = bpy.data.images.new("vrm-sheet", W, 900, alpha=True)
+out_img.pixels.foreach_set(sheet.ravel())
+sheet_png = os.path.join(mdir, f"{name}-vrm.png")
+out_img.filepath_raw = sheet_png
+out_img.file_format = "PNG"
+out_img.save()
+for p in renders:
+    os.remove(p)
+log(f"rendered {sheet_png}")
+print(f"VRM_DONE {out_vrm} bones={len(human)} mouth={'yes' if face else 'no'} mib={len(data) / 2**20:.1f}")

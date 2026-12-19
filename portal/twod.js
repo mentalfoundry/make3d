@@ -31,17 +31,18 @@ pages["2d"] = async function (name) {
     F.sel("style", "Art style", STYLE_OPTIONS),
     F.area("description", "Description", { ph: "a young adventurer with spiky red hair, a green hooded tunic, leather boots and a round shield on the back", help: "Leave empty if you upload concept art: the vision model describes it" }),
     F.file("image", "Or start from your own concept art", { help: "Full body, ideally front view on a plain background" }),
-    F.num("options", "Concept options", { min: 1, max: 8, step: 1, ph: "4", help: "Drawn side by side, pick one after" }),
-    F.num("seed", "Seed", { min: 0, step: 1, ph: "42" }),
+    F.num("options", "Variations", { adv: "Run", min: 1, max: 8, step: 1, ph: "4", help: "Drawn side by side, pick one after" }),
+    F.num("seed", "Seed", { adv: "Run", min: 0, step: 1, ph: "42" }),
   ];
   main.innerHTML = `<div class="stack">
     <div><h2>2D characters</h2><p class="muted">Concept art, then platformer sprite sets (running, sliding, jumping and landing, minor and major damage, or your own) at classic sprite sizes, and visual-novel portraits you build from interchangeable eyes, noses and mouths.</p></div>
     ${lib.length ? `<div class="tiles">${lib.map(tile).join("")}</div>` : ""}
-    <form class="card stack" id="tool-form"><h3>New character</h3><div class="grid">${fields.map(fieldHtml).join("")}</div>
+    <form class="card stack" id="tool-form"><h3>New character</h3>${fieldsHtml(fields, "make2d")}
       <div class="row"><button class="primary" type="submit">Draw concept art</button><span class="error" id="form-err"></span></div>
     </form></div>`;
   if (lib.length) bindItemButtons(main.querySelector(".tiles"), () => pages["2d"]());
   const form = $("#tool-form");
+  bindFields(form, fields);
   form.onsubmit = async e => {
     e.preventDefault();
     $("#form-err").textContent = "";
@@ -64,7 +65,7 @@ async function charPage(name) {
   const pick = (c.concept_source || "").match(/^option-(\d+)$/)?.[1];
 
   main.innerHTML = `<div class="stack">
-    <div class="row spread"><p class="small" style="margin:0"><a href="#2d">Art to 2D</a> / <b>${esc(name)}</b></p>
+    <div class="row spread"><p class="small" style="margin:0"><a href="#2d">2D characters</a> / <b>${esc(name)}</b></p>
       <span class="row"><a class="button ghost small" href="api/2d/${encodeURIComponent(name)}/zip?part=all" download>Download all</a>${itemButtons(base, name)}</span></div>
     ${busy ? `<div class="notice small">${info.active.map(j => `<a href="#jobs/${j.id}">${esc(j.title)}</a> (${j.status})`).join("<br>")}</div>` : ""}
 

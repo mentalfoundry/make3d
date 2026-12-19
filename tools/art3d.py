@@ -13,6 +13,8 @@ Examples:
   art3d my-hero.png --stop                      # only make and score the candidates
   art3d my-hero.png --hint "she carries no weapon, the cloak is dark green"
   art3d me.png --face                           # match the face closely (people who agreed to it)
+  art3d my-hero.png --style art                 # keep your art's own style (anime art stays anime)
+  art3d photo.jpg --style realistic             # or any make3d style, or describe one
   make3d --image ~/3d/out/hero/pose-option-3.png --name hero   # use a different candidate
 
 Output: ~/3d/out/<name>/  (art copy, pose-option-N.png, pose-options.png, then make3d files)
@@ -23,7 +25,8 @@ TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
 import lemon  # noqa: E402
 import progress  # noqa: E402
-from make3d import HANDS, STYLE, HOME3D, log  # noqa: E402
+import styles  # noqa: E402
+from make3d import HAND_MODES, HOME3D, hands_text, draw, log, style_lora  # noqa: E402
 
 VENV_PY = os.path.join(HOME3D, "venv", "bin", "python")
 BUILDS = ("male", "female", "stocky")
@@ -38,13 +41,27 @@ ASK = ("This is concept art of a game character. Reply with JSON only, no other 
        "wide, heavy or chubby body (dwarves, goblins, ogres).\n"
        "humanoid: false if it is not a two-armed, two-legged figure.")
 
-PROMPT = ("The first image is a mannequin in the target pose. The second image is concept art of "
-          "a character. Redraw the mannequin from the first image as the character from the "
-          "second image: {desc} Copy the character's design, outfit, colours and materials from "
-          "the second image, but keep exactly the mannequin's pose, body proportions, camera angle "
-          "and framing from the first image: front view facing the viewer, full body from head to "
-          "feet, arms held away from the body exactly as the mannequin. Nothing in the hands. "
-          + HANDS + STYLE)
+ART_STYLE = ("Keep the art style of the second image: draw the character the way that artwork "
+             "draws it, with its proportions, shapes, colours and rendering, as a clean full-body "
+             "character sheet.")
+
+
+def redraw_prompt(desc, style=None, extra="", hands=None):
+    """Flux prompt: the mannequin (image 1) redrawn as the character (image 2), in a style.
+    style "art" keeps the look of the art itself; otherwise a styles.py name or description."""
+    if (style or "").strip().lower() == "art":
+        look, same_body = ART_STYLE, False
+    else:
+        look, same_body = styles.resolve(style)
+    keep = ("pose, body proportions, camera angle and framing" if same_body else
+            "pose, camera angle and framing (the body's proportions may follow the art style)")
+    return ("The first image is a mannequin in the target pose. The second image is concept art of "
+            "a character. Redraw the mannequin from the first image as the character from the "
+            f"second image: {desc} Copy the character's design, outfit, colours and materials from "
+            f"the second image, but keep exactly the mannequin's {keep} from the first image: "
+            "front view facing the viewer, full body from head to feet, arms held away from the "
+            "body exactly as the mannequin. Nothing in the hands. "
+            + hands_text(hands) + styles.LIGHTING + " " + look + extra)
 
 FACE_ASK = ("Describe this person's face for a portrait artist who must make it recognisably "
             "the same person, in one dense paragraph: face shape, jaw and chin, cheekbones, eye "
@@ -169,11 +186,21 @@ def main():
     ap.add_argument("--face", action="store_true",
                     help="match the face closely: adds a face close-up and a detailed face description "
                          "to the redraw, and ranks candidates by likeness too (about 1 min slower)")
+    ap.add_argument("--hands", choices=list(HAND_MODES), default="separate",
+                    help="separate: fingers apart for finger bones (default); natural: relaxed hands")
+    ap.add_argument("--style", help="look of the redraw: art (keep your art's style), " + ", ".join(styles.STYLES)
+                    + " (default game), or describe one")
+    ap.add_argument("--lora", help="a style LoRA from models/flux2/loras (see charlora)")
+    ap.add_argument("--lora-weight", type=float)
     ap.add_argument("--seed", type=int, default=42)
     a, passthrough = ap.parse_known_args()   # --resolution, --height, --tris, --tex, --no-rig go to make3d
 
     if not os.path.exists(a.art):
         sys.exit(f"not found: {a.art}")
+    try:
+        lora_list, lora_text = style_lora(a.lora, a.lora_weight)
+    except ValueError as e:
+        sys.exit(str(e))
     name = a.name or re.sub(r"[^a-z0-9]+", "-", os.path.splitext(os.path.basename(a.art))[0].lower()).strip("-")
     out = os.path.join(HOME3D, "out", name)
     os.makedirs(out, exist_ok=True)
@@ -240,13 +267,13 @@ def main():
     for i in range(a.options):
         progress.report(pre * (0.1 + 0.9 * i / a.options), f"pose candidate {i + 1} of {a.options}")
         path = os.path.join(out, f"pose-option-{i + 1}.png")
-        prompt, images = PROMPT.format(desc=desc), [tpl, art]
+        prompt, images = redraw_prompt(desc, a.style, lora_text, a.hands), [tpl, art]
         if a.face:
             prompt = prompt.replace("Nothing in the hands. ",
                                     "Nothing in the hands. " + FACE_PROMPT.format(face=face_text or "see the images."))
             if art_face:
                 images.append(art_face)
-        open(path, "wb").write(lemon.edit_image(prompt, images, size=size, seed=a.seed + i)[0])
+        open(path, "wb").write(draw(prompt, images, size, a.seed + i, lora_list))
         cj = joints(path, os.path.join(out, f"pose-option-{i + 1}.json"))
         s, note = score(cj, ref)
         if art_face:   # likeness counts too: a perfect pose with the wrong face loses

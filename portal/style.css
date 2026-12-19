@@ -402,3 +402,14 @@ code { font-size: .88em; padding: 1px 5px; border-radius: 4px; background: var(-
 @media (max-width: 720px) { .lora-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); } .lora-castm { width: 100%; } }
 #lr-train label.inline { flex-wrap: wrap; max-width: 100%; }
 #lr-train label.inline select { max-width: 100%; min-width: 0; }
+
+/* Advanced settings: closed by default, says what was changed */
+details.adv { border-top: 1px solid var(--line); padding-top: 12px; }
+details.adv > summary { font-size: .9rem; }
+details.adv .adv-sum { font-weight: 400; color: var(--muted); font-size: .82rem; }
+.adv-group + .adv-group { margin-top: 14px; }
+.adv-group h4 { margin: 0 0 8px; font-size: .78rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+label > input[name=style_text], label > input[name=style_custom] { margin-top: 6px; }
+form .grid.basic { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+.nav-sep { flex: 0 0 1px; margin: 6px 8px; background: var(--line); }
+header.menu-open nav .nav-sep { display: none; }

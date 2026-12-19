@@ -45,7 +45,8 @@ pages.lora = async function (arg) {
   const o = await api("api/lora");
   const mode = sessionStorage.getItem("lora-mode") || "gallery";
   main.innerHTML = `<div class="stack">
-    <div><h2>LoRAs</h2><p class="muted">A LoRA is a small add-on that teaches Flux one character, object or style, so it draws it the same way every time. Make one from your own pictures, or from a storyboard character. Once trained, pick it in <a href="#image">2D</a>. Training takes about 3 hours on this machine; other jobs wait meanwhile.</p></div>
+    <div><h2>Library</h2><p class="muted">A LoRA is a small add-on that teaches Flux one character, object or style, so it draws it the same way every time. Make one from your own pictures, or from a storyboard character. Once trained, pick it in <a href="#image">Images</a>; style LoRAs also appear in the Style menu of <a href="#3d">3D model</a>. Training takes about 3 hours on this machine; other jobs wait meanwhile.</p></div>
+    ${sectionSwitch("library", "#lora")}
     ${o.train_ready ? "" : `<div class="notice small">The training environment isn't set up yet (README, "LoRAs"). You can still collect and caption pictures.</div>`}
     <div class="switch" role="tablist">
       <a href="#" role="tab" data-mode="gallery" class="${mode === "gallery" ? "active" : ""}">From your pictures</a>
@@ -435,9 +436,9 @@ async function loraProject(name) {
     const steps = Object.keys(byStep).map(Number).filter(s => s > 0).sort((a, b) => a - b);
     box.innerHTML = `<h3 style="margin:0">${info.installed ? "Ready to use" : "Trained"}</h3>
       ${info.installed ? `<p class="small">Installed${info.meta.installed?.checkpoint && info.meta.installed.checkpoint !== "final" ? ` (from step ${info.meta.installed.checkpoint})` : ""} at strength ${info.installed.weight}. ${m.kind === "style"
-          ? `Pick it as the LoRA in 2D and describe any scene: “in ${esc(info.installed.trigger)} style” is added for you.`
-          : `Pick it as the LoRA in 2D and write <b>${esc(m.name)}</b> in the prompt where it should appear.`}</p>
-        <div class="row"><button class="primary" id="lr-try">Try it in 2D</button>
+          ? `Pick it in the Style menu in Images and describe any scene: “in ${esc(info.installed.trigger)} style” is added for you. It's also in the Style menu of 3D model.`
+          : `Pick it in Images (Advanced › Character or object LoRA) and write <b>${esc(m.name)}</b> in the prompt where it should appear.`}</p>
+        <div class="row"><button class="primary" id="lr-try">Try it in Images</button>
         <button type="button" id="lr-uninst" title="Stop using it; the training set and trained files stay, so it can be installed again">Uninstall</button>
         ${info.meta.source?.story ? `<a class="button" href="#story/${encodeURIComponent(info.meta.source.story)}">Open the storyboard</a>` : ""}</div>` : ""}
       ${steps.length ? `<p class="muted small">Test pictures drawn during training (on the base model, so softer than the real thing). If a later step looks overcooked, install an earlier one.</p>
@@ -478,7 +479,7 @@ async function loraProject(name) {
     const size = info.train_bytes ? ` (${fmtSize(info.train_bytes)})` : "";
     box.innerHTML = `<h3 style="margin:0">Remove</h3>
       ${info.installed ? `<div class="row"><button type="button" id="lr-uninst2"${busy ? " disabled" : ""}>Uninstall</button>
-        <span class="muted small">Stop using it in 2D${info.meta.source?.story ? " and the storyboard" : ""}. The training set and trained files stay, so it can be installed again.</span></div>` : ""}
+        <span class="muted small">Stop using it in Images${info.meta.source?.story ? " and the storyboard" : ""}. The training set and trained files stay, so it can be installed again.</span></div>` : ""}
       <div class="row"><button type="button" class="danger" id="lr-delall"${busy ? " disabled" : ""}>Delete ${esc(m.name)}</button>
         <span class="muted small">The training pictures and captions, the trained files${size}${info.installed ? " and the installed LoRA" : ""}, all to the Trash (restorable from the file manager).</span></div>
       ${busy ? `<p class="muted small">A job is working on this; wait for it or cancel it first.</p>` : ""}`;

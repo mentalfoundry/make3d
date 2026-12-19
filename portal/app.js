@@ -97,7 +97,17 @@ const F = {
   sel: (k, label, options, o = {}) => ({ k, label, type: "sel", options, ...o }),
   file: (k, label, o = {}) => ({ k, label, type: "file", ...o }),
   files: (k, label, o = {}) => ({ k, label, type: "files", ...o }),
+  // One style menu: presets, style LoRAs ("lora:NAME"), and "Custom…" which shows a text box.
+  // custom: where typed text goes (3D tools: "style_text"; picture tools: "style" itself).
+  // loraStyle: the style sent with a LoRA ("none" in 3D, so no preset look fights the LoRA).
+  style: (label, options, o = {}) => ({ k: "style", label, type: "style", options, custom: "style", ...o }),
 };
+// <option>s; an entry {group, items} becomes an <optgroup>
+const optionsHtml = (options, value) => options.map(o => {
+  if (o && o.group) return o.items.length ? `<optgroup label="${esc(o.group)}">${optionsHtml(o.items, value)}</optgroup>` : "";
+  const [v, t] = Array.isArray(o) ? o : [o, o];
+  return `<option value="${esc(v)}"${v === value ? " selected" : ""}>${esc(t)}</option>`;
+}).join("");
 
 function fieldHtml(f) {
   const help = f.help ? `<span class="help">${esc(f.help)}</span>` : "";
@@ -109,10 +119,9 @@ function fieldHtml(f) {
     case "area": return `<label class="full">${esc(f.label)}${help}<textarea name="${f.k}"${ph}${f.req ? " required" : ""}>${esc(f.value ?? "")}</textarea></label>`;
     case "num": return `<label class="${cls}">${esc(f.label)}${help}<input type="number" name="${f.k}"${ph}${val} step="${f.step ?? "any"}"${f.min != null ? ` min="${f.min}"` : ""}${f.max != null ? ` max="${f.max}"` : ""}></label>`;
     case "check": return `<label class="check ${cls}"><input type="checkbox" name="${f.k}"${f.value ? " checked" : ""}><span>${esc(f.label)}${help}</span></label>`;
-    case "sel": return `<label class="${cls}">${esc(f.label)}${help}<select name="${f.k}">${f.options.map(o => {
-      const [v, t] = Array.isArray(o) ? o : [o, o];
-      return `<option value="${esc(v)}"${v === f.value ? " selected" : ""}>${esc(t)}</option>`;
-    }).join("")}</select></label>${f.note ? `<p class="notice small full" id="preset-note"></p>` : ""}`;
+    case "sel": return `<label class="${cls}">${esc(f.label)}${help}<select name="${f.k}">${optionsHtml(f.options, f.value)}</select></label>${f.note ? `<p class="notice small full" id="preset-note"></p>` : ""}`;
+    case "style": return `<label class="${cls}">${esc(f.label)}${help}<select name="style" data-style>${optionsHtml(f.options, f.value)}<option value="custom">Custom…</option></select>
+      <input type="text" name="${f.custom === "style" ? "style_custom" : f.custom}" maxlength="300" placeholder="${esc(f.customPh || "describe a look, e.g. gritty dark fantasy, oil painting")}" hidden></label>`;
     case "file": return `<label class="${cls}"><span data-lbl>${esc(f.label)}</span>${help}<input type="file" name="${f.k}" accept="image/png,image/jpeg,image/webp"></label>`;
     case "files": return `<label class="full">${esc(f.label)}${help}<input type="file" name="${f.k}" multiple accept="image/png,image/jpeg,image/webp"></label>`;
   }
@@ -130,7 +139,13 @@ async function formValues(form, fields) {
   for (const f of fields) {
     const el = form.elements[f.k];
     if (!el) continue;
-    if (f.type === "check") v[f.k] = el.checked;
+    if (f.type === "style") {
+      const text = form.elements[f.custom === "style" ? "style_custom" : f.custom].value.trim();
+      if (el.value === "custom") { if (text) v[f.custom] = text; }
+      else if (el.value.startsWith("lora:")) { v.lora = el.value.slice(5); if (f.loraStyle) v.style = f.loraStyle; }
+      else if (el.value) v.style = el.value;
+    }
+    else if (f.type === "check") v[f.k] = el.checked;
     else if (f.type === "file") { if (el.files[0]) v[f.k] = await readFile(el.files[0]); }
     else if (f.type === "files") { v[f.k] = await Promise.all([...el.files].map(readFile)); }
     else if (el.value.trim() !== "") v[f.k] = el.value.trim();
@@ -138,30 +153,93 @@ async function formValues(form, fields) {
   return v;
 }
 
-function toolPage({ title, intro, tool, fields, extra = {}, note, top = "" }) {
+// A form's fields: the ones that change what you get up front; fields with adv: "Group" in a
+// closed "Advanced" section, under group headings. bindFields() wires it up after rendering.
+function fieldsHtml(fields, key) {
+  const basic = fields.filter(f => !f.adv), adv = fields.filter(f => f.adv);
+  const groups = [...new Set(adv.map(f => f.adv))];
+  return `<div class="grid basic">${basic.map(fieldHtml).join("")}</div>` + (adv.length ? `<details class="adv" data-key="${esc(key)}">
+    <summary>Advanced <span class="adv-sum"></span></summary>
+    ${groups.map(g => `<div class="adv-group"><h4>${esc(g)}</h4><div class="grid">${adv.filter(f => f.adv === g).map(fieldHtml).join("")}</div></div>`).join("")}</details>` : "");
+}
+
+function bindFields(form, fields) {
+  // Style menus: "Custom…" shows the text box
+  for (const sel of form.querySelectorAll("select[data-style]")) {
+    const box = sel.parentElement.querySelector("input[type=text]");
+    const sync = () => { box.hidden = sel.value !== "custom"; if (!box.hidden && document.activeElement === sel) box.focus(); };
+    sel.addEventListener("change", sync); sync();
+  }
+  const det = form.querySelector("details.adv");
+  if (!det) return () => {};
+  const storeKey = "adv-open:" + det.dataset.key;
+  try { det.open = localStorage.getItem(storeKey) === "1"; } catch { }
+  det.addEventListener("toggle", () => { try { localStorage.setItem(storeKey, det.open ? "1" : "0"); } catch { } });
+  // Closed, it still says what was changed, so nothing set in there goes unnoticed
+  const adv = fields.filter(f => f.adv && form.elements[f.k]);
+  const read = f => { const el = form.elements[f.k];
+    return f.type === "check" ? el.checked : f.type === "file" || f.type === "files" ? el.files.length > 0 : el.value; };
+  const show = f => { const el = form.elements[f.k];
+    if (f.type === "check") return f.label;
+    if (f.type === "file" || f.type === "files") return `${f.label}: ${[...el.files].map(x => x.name).join(", ")}`;
+    const v = el.tagName === "SELECT" ? el.selectedOptions[0]?.textContent.split(":")[0] : el.value;
+    return `${f.label}: ${v.length > 24 ? v.slice(0, 22) + "…" : v}`; };
+  const start = new Map(adv.map(f => [f.k, read(f)]));
+  const update = () => {
+    const visible = f => !form.elements[f.k].closest("label").hidden;
+    for (const g of det.querySelectorAll(".adv-group")) g.hidden = [...g.querySelectorAll(".grid > label")].every(l => l.hidden);
+    const changed = adv.filter(f => visible(f) && read(f) !== start.get(f.k));
+    det.querySelector(".adv-sum").textContent = changed.length ? `· ${changed.length} changed (${changed.map(show).join(", ")})` : "";
+  };
+  form.addEventListener("input", update); form.addEventListener("change", update); update();
+  return update;
+}
+
+function toolPage({ title, intro, tool, fields, extra = {}, note, top = "", check }) {
   main.innerHTML = `<div class="stack">
     <div><h2>${esc(title)}</h2><p class="muted">${intro}</p></div>${top}
     ${note ? `<div class="notice small">${note}</div>` : ""}
-    <form class="card stack" id="tool-form"><div class="grid">${fields.map(fieldHtml).join("")}</div>
+    <form class="card stack" id="tool-form">${fieldsHtml(fields, tool)}
       <div class="row"><button class="primary" type="submit">Start</button><span class="error" id="form-err"></span></div>
     </form></div>`;
   const form = $("#tool-form");
+  form.refreshAdv = bindFields(form, fields);
   form.onsubmit = async e => {
     e.preventDefault();
     const btn = form.querySelector("button[type=submit]");
     btn.disabled = true; $("#form-err").textContent = "";
     try {
-      const job = await api(`api/run/${tool}`, { ...extra, ...await formValues(form, fields) });
+      const values = await formValues(form, fields);
+      check?.(values);   // throws with a message to show
+      const job = await api(`api/run/${tool}`, { ...extra, ...values });
       location.hash = `#jobs/${job.id}`;
     } catch (err) { $("#form-err").textContent = err.message; btn.disabled = false; }
   };
 }
 
 let presetData = null;
-async function presetOptions(characterOnly) {
+// Text to 3D / Art to 3D: the style menu (presets, then style LoRAs) and the hands choice
+async function styleFields(withArt) {
   presetData = presetData || await api("api/presets");
-  return [["", "custom / default"], ...Object.entries(presetData.presets)
-    .filter(([, p]) => !characterOnly || p.kind === "character").map(([k, p]) => [k, p.label])];
+  const styleLoras = (await api("api/loras").catch(() => [])).filter(l => l.kind === "style" && l.base === "flux");
+  const opts = Object.entries(presetData.styles || {}).map(([k, v]) => [k, `${v.label}: ${v.note}`]);
+  if (withArt) opts.unshift(["art", "Keep my art's style"]);
+  return [
+    F.style("Style", [...opts, { group: "Your style LoRAs", items: styleLoras.map(l => ["lora:" + l.name, l.name]) }],
+      { value: "game", custom: "style_text", loraStyle: "none",
+        help: styleLoras.length ? "How the concept is drawn, and so how the model looks. Style LoRAs draw on this machine (slower)"
+          : "How the concept is drawn, and so how the model looks. Train your own in Library › LoRAs" }),
+    F.sel("hands", "Hands", [["separate", "Fingers apart: every finger gets a bone (games, animation)"],
+                             ["natural", "Natural and relaxed: for stills, renders and prints"]],
+      { adv: "Look", help: "Natural hands look better but fingers may touch, so a hand may get no finger bones" }),
+  ];
+}
+// Asset types, grouped. "" = a character and "_prop" = an object, both with default settings.
+async function presetOptions() {
+  presetData = presetData || await api("api/presets");
+  const of = kind => Object.entries(presetData.presets).filter(([, p]) => p.kind === kind).map(([k, p]) => [k, p.label]);
+  return [{ group: "Characters (rigged)", items: [["", "Character (default settings)"], ...of("character")] },
+          { group: "Objects (no rig)", items: [["_prop", "Object (default settings)"], ...of("prop")] }];
 }
 
 // Show the chosen preset's numbers as placeholders: empty fields use them, typed values override.
@@ -178,46 +256,73 @@ function presetHints(form) {
       if (el.tagName === "SELECT" && el.dataset.first === undefined) el.dataset.first = el.options[0].textContent;
       set(k, p ? p[k] : undefined);
     }
-    if (form.elements.prop) { form.elements.prop.checked = p ? p.kind === "prop" : false; }
     const tpl = form.elements.template;
-    if (tpl && form.elements.prop) {   // 3D form only; art3d picks its template from the art
+    if (tpl && form.dataset.tool === "make3d") {   // 3D form only; art3d picks its template from the art
+      // Character-only settings make no sense for an object
+      const prop = sel.value === "_prop" || p?.kind === "prop";
+      for (const k of ["template", "hands", "no_rig"]) form.elements[k].closest("label").hidden = prop;
       if (p?.template && !tpl.value) { tpl.value = p.template; tpl.dataset.byPreset = "1"; }
       else if (!p?.template && tpl.dataset.byPreset) { tpl.value = ""; delete tpl.dataset.byPreset; }
     }
     if (note) note.textContent = p ? `${p.note}. ${p.tris.toLocaleString()} triangles, ${p.tex}px textures` +
-      (p.kind === "prop" ? ", no rig." : ", rigged.") + " Fill in a field to override it." : `Defaults: ${d.tris.toLocaleString()} triangles, ${d.tex}px textures.`;
+      (p.kind === "prop" ? ", no rig." : ", rigged.") + " Change it under Advanced." : `Defaults: ${d.tris.toLocaleString()} triangles, ${d.tex}px textures.`;
+    form.refreshAdv?.();
   };
   sel.onchange = update; update();
 }
 
 let templateList = null;
+// Style menu for pictures (2D, storyboard): picture looks, plus style LoRAs where they work
+async function pictureStyle(styleLoras = [], o = {}) {
+  presetData = presetData || await api("api/presets");
+  const looks = Object.values(presetData.picture_styles || {}).map(v => [v.text, v.label]);
+  return F.style("Style", [["", "None: just what the prompt says"], ...looks,
+    { group: "Your style LoRAs", items: styleLoras.map(l => ["lora:" + l.name, l.name]) }],
+    { value: "", customPh: "e.g. watercolour, pixel art, 35mm photo", ...o });
+}
+
 async function templateOptions() {
   templateList = templateList || await api("api/templates");
   return [["", "automatic"], ...templateList];
 }
+
+// ------------------------------------------------------------------ sections
+// The menu has one item per thing you make; a section's ways of making it are a switch on its
+// pages. SECTION maps each page to its menu item.
+const SECTION = { art: "3d", annotate: "image", story: "video", lora: "library" };
+const SWITCHES = {
+  "3d": [["#3d", "From a description"], ["#art", "From an image"]],
+  image: [["#image", "Draw a picture"], ["#annotate", "Describe a picture"]],
+  video: [["#video", "One clip"], ["#story", "Plan a storyboard"], ["#video/story", "Render a storyboard"]],
+  library: [["#library", "Files"], ["#lora", "LoRAs"]],
+};
+const sectionSwitch = (section, current) => `<div class="switch" role="tablist">${SWITCHES[section].map(([h, t]) =>
+  `<a href="${h}" role="tab" class="${h === current ? "active" : ""}">${esc(t)}</a>`).join("")}</div>`;
 
 // ------------------------------------------------------------------ pages
 
 const pages = {
   async "3d"() {
     toolPage({
-      title: "Text to 3D", tool: "make3d",
-      intro: `Describe a character or object and pick what kind of asset it is. Flux draws a concept (characters in an A-pose), TRELLIS builds the mesh, Blender cleans, textures and rigs it. Expect 10–20 minutes for a character. To start from an image, use <a href="#art">Art to 3D</a>.`,
+      title: "3D model", tool: "make3d", top: sectionSwitch("3d", "#3d"),
+      intro: `Describe a character or object and pick what kind of asset it is. Flux draws a concept (characters in an A-pose), TRELLIS builds the mesh, Blender cleans, textures and rigs it. Expect 10–20 minutes for a character.`,
+      check: v => { if (v.preset === "_prop") { delete v.preset; v.prop = true; } },
       fields: [
         F.area("description", "Description", { req: true, ph: "a dwarf blacksmith with a leather apron and a braided red beard" }),
         F.sel("preset", "Asset type", await presetOptions(), { help: "Sets triangles, textures, detail and size", note: true }),
-        F.text("name", "Name", { help: "Output folder (default: from the description)" }),
-        F.check("prop", "Prop, not a character", { help: "No pose template, no rig" }),
-        F.sel("template", "Pose template", await templateOptions(), { help: "Body shape and pose for characters" }),
-        F.num("options", "Concept options", { min: 1, max: 6, step: 1, ph: "1", help: "Draw several and stop, so you can pick one with 'Make 3D from this'" }),
-        F.sel("resolution", "TRELLIS resolution", [["", "default"], "512", "1024", "1536"], { help: "Default: 1024 characters, 512 props" }),
-        F.num("height", "Height (m)", { min: 0.05, max: 50, ph: "1.8 / 1.0" }),
-        F.num("tris", "Triangle budget", { min: 500, max: 500000, step: 100, ph: "30000" }),
-        F.sel("tex", "Texture size", [["", "default (2048)"], "512", "1024", "2048", "4096"]),
-        F.num("seed", "Seed", { min: 0, step: 1, ph: "42" }),
-        F.check("no_rig", "Skip rigging"),
+        ...await styleFields(false),
+        F.sel("template", "Pose template", await templateOptions(), { adv: "Body", help: "Body shape and pose" }),
+        F.num("height", "Height (m)", { adv: "Body", min: 0.05, max: 50, ph: "1.8 / 1.0" }),
+        F.sel("resolution", "TRELLIS resolution", [["", "default"], "512", "1024", "1536"], { adv: "Quality", help: "Default: 1024 characters, 512 objects" }),
+        F.num("tris", "Triangle budget", { adv: "Quality", min: 500, max: 500000, step: 100, ph: "30000" }),
+        F.sel("tex", "Texture size", [["", "default (2048)"], "512", "1024", "2048", "4096"], { adv: "Quality" }),
+        F.text("name", "Name", { adv: "Run", help: "Output folder (default: from the description)" }),
+        F.num("options", "Variations", { adv: "Run", min: 1, max: 6, step: 1, ph: "1", help: "Draw several concepts and stop, so you can pick one with 'Make 3D from this'" }),
+        F.num("seed", "Seed", { adv: "Run", min: 0, step: 1, ph: "42" }),
+        F.check("no_rig", "Skip rigging", { adv: "Run" }),
       ],
     });
+    $("#tool-form").dataset.tool = "make3d";
     presetHints($("#tool-form"));
   },
 
@@ -235,37 +340,39 @@ const pages = {
     }
     await presetOptions();
     toolPage({
-      title: "Art to 3D", tool: "art3d", extra: from ? { from } : {},
+      title: "3D model", tool: "art3d", extra: from ? { from } : {}, top: sectionSwitch("3d", "#art"),
       intro: "Start from your own image. Character art in any pose is described by the vision model and redrawn in an A- or T-pose in your style, and the best candidate goes on to 3D. Art that's already posed, and objects, go straight to 3D.",
       note: from ? `Using <b>${esc(from)}</b> from the library. <a href="#art">Upload a different image instead</a><br><img src="${outUrl(from)}" alt="" style="max-height:220px;margin-top:8px;border-radius:6px">` : "",
       fields: [
         ...(from ? [] : [F.file("art", "Image")]),
         F.sel("mode", "What is it?", MODES, { value: mode, full: true }),
-        F.text("name", "Name", { help: from ? `Default: ${from.startsWith("images/") ? from.split("/")[1] : from.split("/")[0]}` : "Default: from the file name" }),
         F.sel("preset", "Asset type", [], { help: "Sets triangles, textures and detail", note: true }),
-        F.num("height", "Height (m)", { min: 0.05, max: 50, ph: "1.8 / 1.0" }),
-        F.sel("pose", "Pose", [["a", "A-pose (recommended)"], ["t", "T-pose"]]),
-        F.sel("template", "Pose template", await templateOptions(), { help: "Default: picked from the art (build)" }),
-        F.text("hint", "Hint", { full: true, help: "Correct anything the vision model gets wrong, e.g. 'she carries a bow on her back'" }),
-        F.num("tris", "Triangle budget", { min: 500, max: 500000, step: 100, ph: "30000" }),
-        F.sel("tex", "Texture size", [["", "default (2048)"], "512", "1024", "2048", "4096"]),
-        F.num("options", "Candidates", { min: 1, max: 6, step: 1, ph: "3" }),
-        F.num("seed", "Seed", { min: 0, step: 1, ph: "42" }),
-        F.check("face", "Match the face closely", { help: "Gives the redraw a close-up of the face and checks each candidate's likeness. About a minute slower. Only use for real people who have agreed to it." }),
-        F.check("stop", "Stop after the pose candidates", { help: "Pick one yourself with 'Make 3D from this'" }),
+        ...await styleFields(true),
+        F.text("hint", "Hint", { adv: "Look", full: true, help: "Correct anything the vision model gets wrong, e.g. 'she carries a bow on her back'" }),
+        F.check("face", "Match the face closely", { adv: "Look", help: "Gives the redraw a close-up of the face and checks each candidate's likeness. About a minute slower. Only use for real people who have agreed to it." }),
+        F.sel("pose", "Pose", [["a", "A-pose (recommended)"], ["t", "T-pose"]], { adv: "Body" }),
+        F.sel("template", "Pose template", await templateOptions(), { adv: "Body", help: "Default: picked from the art (build)" }),
+        F.num("height", "Height (m)", { adv: "Body", min: 0.05, max: 50, ph: "1.8 / 1.0" }),
+        F.num("tris", "Triangle budget", { adv: "Quality", min: 500, max: 500000, step: 100, ph: "30000" }),
+        F.sel("tex", "Texture size", [["", "default (2048)"], "512", "1024", "2048", "4096"], { adv: "Quality" }),
+        F.text("name", "Name", { adv: "Run", help: from ? `Default: ${from.startsWith("images/") ? from.split("/")[1] : from.split("/")[0]}` : "Default: from the file name" }),
+        F.num("options", "Variations", { adv: "Run", min: 1, max: 6, step: 1, ph: "3", help: "Pose redraws to choose from; the best one goes on to 3D" }),
+        F.num("seed", "Seed", { adv: "Run", min: 0, step: 1, ph: "42" }),
+        F.check("stop", "Stop after the pose candidates", { adv: "Run", help: "Pick one yourself with 'Make 3D from this'" }),
       ],
     });
     const form = $("#tool-form");
     const sync = () => {
       const m = form.elements.mode.value;
       // Redraw-only fields
-      for (const k of ["pose", "template", "hint", "options", "stop", "face"]) form.elements[k].closest("label").hidden = m !== "pose";
+      for (const k of ["pose", "template", "hint", "options", "stop", "face", "style", "hands"]) { const el = form.elements[k]; if (el) el.closest("label").hidden = m !== "pose"; }
       // Asset types that fit: characters or objects
       const kind = m === "object" ? "prop" : "character", sel = form.elements.preset, keep = sel.value;
       sel.innerHTML = [["", "custom / default"], ...Object.entries(presetData.presets).filter(([, p]) => p.kind === kind).map(([k, p]) => [k, p.label])]
         .map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join("");
       sel.value = [...sel.options].some(o => o.value === keep) ? keep : "";
       sel.onchange?.();
+      form.refreshAdv();
     };
     form.elements.mode.addEventListener("change", sync);
     sync();
@@ -273,67 +380,72 @@ const pages = {
   },
 
   async image(from) {
-    const loras = await api("api/loras").catch(() => []);   // [{name, kind, trigger, ...}]
+    const loras = await api("api/loras").catch(() => []);   // [{name, kind, base, trigger, ...}]
+    const styleLoras = loras.filter(l => l.kind === "style"), charLoras = loras.filter(l => l.kind !== "style");
     toolPage({
-      title: "Text to 2D", tool: "makeimage", extra: from ? { from } : {},
-      intro: `Describe a picture and Flux draws it: scenes, props, backgrounds, posters, anything. About 30 seconds an image. Add reference images to copy a character, object or style from them, or to change one. For game characters with sprites and portraits, use <a href="#2d">Art to 2D</a>.`,
+      title: "Images", tool: "makeimage", extra: from ? { from } : {}, top: sectionSwitch("image", "#image"),
+      intro: `Describe a picture and Flux draws it: scenes, props, backgrounds, posters, anything. About 30 seconds an image. Add reference images (under Advanced) to copy a character, object or style from them, or to change one. For game characters with sprites and portraits, use <a href="#2d">2D characters</a>.`,
       note: from ? `Editing <b>${esc(from)}</b> from the library: it's image 1. Say what to change, e.g. "make it night, keep everything else". <a href="#image">Start a new picture instead</a><br><img src="${outUrl(from)}" alt="" style="max-height:220px;margin-top:8px;border-radius:6px">` : "",
+      check: v => { if (v.lora && v.char_lora) throw new Error("pick either a style LoRA or a character/object LoRA, not both");
+                    if (v.char_lora) { v.lora = v.char_lora; } delete v.char_lora; },
       fields: [
         F.area("prompt", "Prompt", { req: true, full: true,
           ph: from ? "the same scene at night, lanterns lit, keep everything else" : "a lighthouse on a cliff in a storm, waves crashing, dramatic sky",
-          help: `What to draw. Type < to put a 3D model from your library in the picture. With reference images, call them image 1, image 2…${loras.length ? " With a character or object LoRA picked, write its name (e.g. " + esc(loras[0].name) + ") where it goes." : ""}` }),
-        F.text("style", "Style", { ph: "watercolour / pixel art / 35mm photo", help: "Optional" }),
+          help: `What to draw. Type < to put a 3D model from your library in the picture. With reference images, call them image 1, image 2…${charLoras.length ? " With a character or object LoRA picked, write its name (e.g. " + esc(charLoras[0].name) + ") where it goes." : ""}` }),
+        await pictureStyle(styleLoras),
         F.sel("shape", "Shape", [["square", "Square 1024×1024"], ["portrait", "Portrait 832×1216"], ["landscape", "Landscape 1216×832"],
                                  ["wide", "Wide 1344×768"], ["tall", "Tall 768×1344"]]),
-        F.num("count", "Images", { min: 1, max: 8, step: 1, ph: "4", value: 4 }),
+        F.files("images", from ? "More reference images" : "Reference images", { adv: "References", help: `Optional: copy a character, object or style from them. Numbered image ${from ? 2 : 1}, ${from ? 3 : 2}… in file-name order` }),
+        ...(charLoras.length ? [F.sel("char_lora", "Character or object LoRA", [["", "none"], ...charLoras.map(l => [l.name, `${l.name} (${l.kind})`])], { adv: "References", help: "A character or object you trained (Library › LoRAs). Slower: renders on this machine" })] : []),
         ...(from ? [] : [F.sel("model", "Model", [["flux", "Flux.2 Klein (default)"], ["zimage", "Z-Image Turbo NSFW"], ["chroma", "Chroma1-HD Flash"]],
-          { help: "Flux: all-round, the only one for edits, references and LoRAs. Z-Image: photoreal, uncensored, about 1 min an image. Chroma: art styles, uncensored, slowest (about 2 min an image)" })]),
-        F.text("name", "Name", { help: "Output folder (default: from the prompt). Re-using a name adds to that set" }),
-        ...(loras.length ? [F.sel("lora", "LoRA", [["", "none"], ...loras.map(l => [l.name, `${l.name} (${l.kind})`])], { help: "A trained character, object or style (see the LoRA tab). Each works only with the model it was trained for. Slower: renders on this machine" })] : []),
-        F.files("images", from ? "More reference images" : "Reference images", { help: `Optional. Numbered image ${from ? 2 : 1}, ${from ? 3 : 2}… in file-name order` }),
-        F.num("seed", "Seed", { min: 0, step: 1, ph: "random", help: "Set one to repeat a result" }),
+          { adv: "Model", help: "Flux: all-round, the only one for edits, references and character LoRAs. Z-Image: photoreal, uncensored, about 1 min an image. Chroma: art styles, uncensored, slowest (about 2 min an image)" })]),
+        F.num("count", "Variations", { adv: "Run", min: 1, max: 8, step: 1, ph: "4", value: 4 }),
+        F.text("name", "Name", { adv: "Run", help: "Output folder (default: from the prompt). Re-using a name adds to that set" }),
+        F.num("seed", "Seed", { adv: "Run", min: 0, step: 1, ph: "random", help: "Set one to repeat a result" }),
       ],
     });
     const tf = $("#tool-form");
     attachRefPicker(tf.elements.prompt);
     // Z-Image and Chroma draw from text only: hide reference images. LoRAs: only those trained for
     // the chosen model (Z-Image/Chroma have style and object LoRAs only; the server checks this too)
-    const msel = tf.elements.model, lsel = tf.elements.lora;
-    if (msel) {
-      const sync = () => {
-        const model = msel.value, flux = model === "flux";
-        if (tf.elements.images) { tf.elements.images.closest("label").hidden = !flux; if (!flux) tf.elements.images.value = ""; }
-        if (lsel) {
-          const fits = l => l.base === model && (flux || ["style", "object"].includes(l.kind));
-          [...lsel.options].forEach(o => { if (!o.value) return; const ok = fits(loras.find(l => l.name === o.value)); o.hidden = o.disabled = !ok; });
-          if (lsel.value && lsel.selectedOptions[0].disabled) lsel.value = "";
-          lsel.closest("label").hidden = !loras.some(fits);
-        }
+    // Z-Image and Chroma draw from text only: hide reference images. LoRAs: only those trained for
+    // the chosen model (Z-Image/Chroma take style and object LoRAs only; the server checks this too)
+    const msel = tf.elements.model, ssel = tf.elements.style, csel = tf.elements.char_lora;
+    const sync = () => {
+      const model = msel ? msel.value : "flux", flux = model === "flux";
+      if (tf.elements.images) { tf.elements.images.closest("label").hidden = !flux; if (!flux) tf.elements.images.value = ""; }
+      const fits = l => l && l.base === model && (flux || ["style", "object"].includes(l.kind));
+      const filter = (sel, val) => {
+        [...sel.options].forEach(o => { const name = val(o); if (!name) return; o.hidden = o.disabled = !fits(loras.find(l => l.name === name)); });
+        if (sel.selectedOptions[0]?.disabled) sel.value = "";
       };
-      msel.onchange = sync; msel.addEventListener("input", sync); sync();
-    }
+      filter(ssel, o => o.value.startsWith("lora:") && o.value.slice(5));
+      const grp = ssel.querySelector("optgroup"); if (grp) grp.hidden = ![...grp.children].some(o => !o.hidden);
+      if (csel) { filter(csel, o => o.value); csel.closest("label").hidden = !charLoras.some(fits); if (csel.closest("label").hidden) csel.value = ""; }
+      ssel.dispatchEvent(new Event("change"));
+    };
+    if (msel) msel.addEventListener("change", sync);
+    sync();
   },
 
   async video(arg) {
-    const switcher = which => `<div class="switch" role="tablist">
-      <a href="#video" role="tab" class="${which === "prompt" ? "active" : ""}">From a prompt</a>
-      <a href="#video/story" role="tab" class="${which === "story" ? "active" : ""}">From a storyboard</a></div>`;
+    const switcher = which => sectionSwitch("video", which === "story" ? "#video/story" : "#video");
     const gpuNote = "Video always renders on this machine's GPU, even when Lemonade is elsewhere.";
     if (arg === "story" || arg?.startsWith("story/")) return videoFromStoryboard(arg.slice(6), switcher("story"), gpuNote);
     toolPage({
-      title: "Video with sound", tool: "makevideo", top: switcher("prompt"),
+      title: "Video", tool: "makevideo", top: switcher("prompt"),
       intro: "LTX-2.3 makes one clip with matching audio from a prompt, optionally starting from an image (and ending on another). For a longer scene with several shots, make it from a storyboard.",
       note: gpuNote + " About 6 minutes per 5 seconds at full size; drafts take 1–2 minutes.",
       fields: [
         F.area("prompt", "Prompt", { req: true, ph: "The <knight> warms his hands at a campfire at night, sparks rising. Sound: crackling fire, wind in the trees." , help: "Describe the motion and the sounds you want. Type < to put a 3D model from your library in the shot: Flux draws the start frame with it, so say how the shot starts (\"sword lowered, he slowly raises it\")." }),
-        F.text("name", "Name"),
         F.num("seconds", "Seconds", { min: 1, max: 20, ph: "5" }),
-        F.text("size", "Size", { ph: "768x512", help: "WxH, multiples of 32" }),
-        F.file("image", "Start image"),
-        F.file("end_image", "End image", { help: "Needs a start image" }),
-        F.num("seed", "Seed", { min: 0, step: 1, ph: "42" }),
-        F.check("draft", "Draft", { help: "512x320, 2 seconds" }),
-        F.check("no_audio", "No audio"),
+        F.file("image", "Start image", { help: "Optional" }),
+        F.check("draft", "Draft", { help: "512x320, 2 seconds, 1–2 minutes" }),
+        F.file("end_image", "End image", { adv: "Frames", help: "Needs a start image" }),
+        F.text("size", "Size", { adv: "Frames", ph: "768x512", help: "WxH, multiples of 32" }),
+        F.check("no_audio", "No audio", { adv: "Run" }),
+        F.text("name", "Name", { adv: "Run" }),
+        F.num("seed", "Seed", { adv: "Run", min: 0, step: 1, ph: "42" }),
       ],
     });
     const vf = $("#tool-form");
@@ -349,13 +461,13 @@ const pages = {
       intro: "Sound effects with MOSS-SoundEffect (about 3 minutes each), music and songs with ACE-Step (seconds).",
       fields: [
         F.area("prompt", "Sound, or music style", { req: true, ph: "a heavy wooden door creaking open in a stone hall", help: "For music: genre, mood, tempo, instruments, voice." }),
-        F.text("name", "Name"),
         F.check("music", "Music"),
         F.num("seconds", "Seconds", { min: 1, max: 240, ph: "5 / 30" }),
-        F.num("takes", "Takes", { min: 1, max: 5, step: 1, ph: "1" }),
-        F.text("language", "Lyrics language", { ph: "en" }),
-        F.num("seed", "Seed", { min: 0, step: 1, ph: "42" }),
-        F.area("lyrics", "Lyrics", { help: "Music only. Use [verse], [chorus] lines to structure it." }),
+        F.area("lyrics", "Lyrics", { adv: "Music", help: "Music only. Use [verse], [chorus] lines to structure it." }),
+        F.text("language", "Lyrics language", { adv: "Music", ph: "en" }),
+        F.num("takes", "Variations", { adv: "Run", min: 1, max: 5, step: 1, ph: "1" }),
+        F.text("name", "Name", { adv: "Run" }),
+        F.num("seed", "Seed", { adv: "Run", min: 0, step: 1, ph: "42" }),
       ],
     });
   },
@@ -367,23 +479,25 @@ const pages = {
     const fields = [
       F.text("name", "Name", { req: true, ph: "knight-vs-dragon" }),
       F.area("idea", "What happens", { req: true, ph: "a <knight> fights a <goblin> in a ruined castle courtyard at dusk", help: "Type < to cast a 3D model from your library: its A-pose sheet keeps the character looking the same in every shot." }),
-      F.files("refs", "Other reference images", { help: "Optional, for characters that aren't in the library. Name each file after its placeholder: dragon.png for <dragon>." }),
       F.num("seconds", "Length (s)", { min: 5, max: 120, ph: "30", help: "A target: each beat gets the time it needs, so the plan may come out shorter" }),
-      F.check("continuous", "One continuous take", { help: "Old mode: no cuts, a keyframe every few seconds. Leave off for a shot list with cuts (much better results)" }),
-      F.num("every", "Keyframe every (s)", { min: 2, max: 10, ph: "5", help: "One continuous take only" }),
-      F.text("style", "Style", { ph: "hand-painted fantasy art, soft light" }),
-      F.num("tries", "Redraws per keyframe", { min: 1, max: 5, step: 1, ph: "3" }),
-      F.num("seed", "Seed", { min: 0, step: 1, ph: "42" }),
-      F.check("force", "Replace if it exists"),
+      await pictureStyle([], { customPh: "e.g. hand-painted fantasy art, soft light" }),
+      F.files("refs", "Other reference images", { adv: "Cast", help: "For characters that aren't in the library. Name each file after its placeholder: dragon.png for <dragon>." }),
+      F.check("continuous", "One continuous take", { adv: "Shots", help: "Old mode: no cuts, a keyframe every few seconds. Leave off for a shot list with cuts (much better results)" }),
+      F.num("every", "Keyframe every (s)", { adv: "Shots", min: 2, max: 10, ph: "5", help: "One continuous take only" }),
+      F.num("tries", "Variations per keyframe", { adv: "Run", help: "Redraws of each shot's first frame; the best is kept", min: 1, max: 5, step: 1, ph: "3" }),
+      F.num("seed", "Seed", { adv: "Run", min: 0, step: 1, ph: "42" }),
+      F.check("force", "Replace if it exists", { adv: "Run" }),
     ];
     main.innerHTML = `<div class="stack">
-      <div><h2>Storyboard</h2><p class="muted">Plan a film as a shot list (wides, close-ups, inserts and reactions, 2–6 s each), check each shot's first frame and the timed animatic, then render every shot and cut them together with sound.</p></div>
+      <div><h2>Video</h2><p class="muted">Plan a film as a shot list (wides, close-ups, inserts and reactions, 2–6 s each), check each shot's first frame and the timed animatic, then render every shot and cut them together with sound.</p></div>
+      ${sectionSwitch("video", "#story")}
       ${stories.length ? `<div class="tiles">${stories.map(tile).join("")}</div>` : ""}
-      <form class="card stack" id="tool-form"><h3>New storyboard</h3><div class="grid">${fields.map(fieldHtml).join("")}</div>
+      <form class="card stack" id="tool-form"><h3>New storyboard</h3>${fieldsHtml(fields, "storyboard")}
         <div class="row"><button class="primary" type="submit">Plan and draw shots</button><span class="error" id="form-err"></span></div>
       </form></div>`;
     if (stories.length) bindItemButtons(main.querySelector(".tiles"), () => pages.story());
     const form = $("#tool-form");
+    bindFields(form, fields);
     const uploads = () => [...form.elements.refs.files].map(f => f.name.replace(/\.[^.]+$/, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""));
     const refresh = await attachRefPicker(form.elements.idea, { uploads });
     form.elements.refs.addEventListener("change", refresh);
@@ -448,8 +562,9 @@ const pages = {
     if (path) return folderPage(path);
     const lib = await api("api/library");
     const kinds = [["", "All"], ["model", "3D"], ["video", "Video"], ["sound", "Sound"], ["story", "Storyboards"], ["image", "Images"], ["2d", "2D characters"]];
-    main.innerHTML = `<div class="row spread"><h2>Library</h2><select id="kind" style="width:auto">${kinds.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select></div>
-      <div class="tiles" id="tiles"></div>`;
+    main.innerHTML = `<div class="stack"><h2>Library</h2>
+      <div class="row spread">${sectionSwitch("library", "#library")}<select id="kind" style="width:auto;margin:0" aria-label="show">${kinds.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select></div>
+      <div class="tiles" id="tiles"></div></div>`;
     const draw = () => {
       const k = $("#kind").value;
       const items = lib.filter(x => !k || x.kind === k);
@@ -636,9 +751,21 @@ async function folderPage(path) {
   const crumbs = parts.map((p, i) => i < parts.length - 1 ? `<a href="#library/${parts.slice(0, i + 1).join("/")}">${esc(p)}</a>` : `<b>${esc(p)}</b>`).join(" / ");
   const lib = parts.length <= 2 ? await api("api/library") : [];
   const item = lib.find(x => x.path === path);
+  // Rigged characters (the rigger leaves <name>-joints.json) can become an Open WebUI voice avatar
+  const rigged = item?.kind === "model" && item.files.includes(`${item.name}-joints.json`) && item.files.includes(`${item.name}.blend`);
+  const hasVrm = rigged && item.files.includes(`${item.name}.vrm`);
   main.innerHTML = `<div class="row spread"><p class="small" style="margin:0"><a href="#library">Library</a> / ${crumbs}</p>
-    ${item ? itemButtons(item.path, item.name) : ""}</div><div id="out" style="margin-top:12px">Loading…</div>`;
+    <span class="row">${rigged ? `<button class="small" id="make-vrm" title="Make a VRM avatar for Open WebUI voice calls: T-pose, a jaw that moves with the voice, VRM bone names. Takes a few seconds.">${hasVrm ? "Remake voice avatar" : "Make voice avatar"}</button>` : ""}
+    ${item ? itemButtons(item.path, item.name) : ""}</span></div>
+    ${hasVrm ? `<p class="small muted" style="margin:8px 0 0">Voice avatar: <a href="${outUrl(`${path}/${item.name}.vrm`)}?dl=1" download>${esc(item.name)}.vrm</a>. In Open WebUI: Workspace › Models › edit a model › Voice avatar › upload it.</p>` : ""}
+    <div id="out" style="margin-top:12px">Loading…</div>`;
   if (item) bindItemButtons(main, p => { location.hash = p ? `#library/${p}` : "#library"; });
+  const mv = $("#make-vrm");
+  if (mv) mv.onclick = async () => {
+    mv.disabled = true;
+    try { const j = await api("api/run/makevrm", { name: item.name }); location.hash = `#jobs/${j.id}`; }
+    catch (e) { tell(e.message); mv.disabled = false; }
+  };
   $("#out").innerHTML = await outputsHtml(path);
 }
 
@@ -704,7 +831,7 @@ async function updateBadge() {
 
 async function videoFromStoryboard(name, switcher, gpuNote) {
   const stories = (await api("api/library")).filter(x => x.kind === "story");
-  const head = `<div class="stack"><div><h2>Video with sound</h2><p class="muted">Render a storyboard into one video: each shot is rendered from its first frame and the shots are cut together with sound.</p></div>${switcher}`;
+  const head = `<div class="stack"><div><h2>Video</h2><p class="muted">Render a storyboard into one video: each shot is rendered from its first frame and the shots are cut together with sound.</p></div>${switcher}`;
   if (!stories.length) {
     main.innerHTML = head + `<div class="card"><p>No storyboards yet.</p><p><a href="#story">Make a storyboard</a> from an idea first: it plans the shots and draws a keyframe for each, which you can check and edit before rendering.</p></div></div>`;
     return;
@@ -1264,8 +1391,9 @@ async function route() {
   clearTimers();
   const [page, ...rest] = (location.hash.slice(1) || "3d").split("/");
   const arg = rest.length ? decodeURIComponent(rest.join("/")) : undefined;
-  document.querySelectorAll("#nav a").forEach(a => a.classList.toggle("active", a.getAttribute("href") === "#" + page));
-  const cur = $(`#nav a[href="#${pages[page] ? page : "3d"}"]`);
+  const section = SECTION[page] || (pages[page] ? page : "3d");
+  document.querySelectorAll("#nav a").forEach(a => a.classList.toggle("active", a.getAttribute("href") === "#" + section));
+  const cur = $(`#nav a[href="#${section}"]`);
   $("#menu-label").textContent = cur ? cur.firstChild.textContent.trim() : "Menu";
   setMenu(false);
   try {

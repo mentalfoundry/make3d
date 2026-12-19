@@ -40,6 +40,7 @@ import loras   # noqa: E402  (LoRA projects and installed LoRAs; stdlib only)
 def flux_loras():
     return [x["name"] for x in loras.installed_list()]
 from presets import PRESETS, DEFAULTS  # noqa: E402
+import styles  # noqa: E402
 
 def chat_model(cfg):
     """The chat/vision model jobs use: the uncensored one when the setting is on."""
@@ -248,6 +249,23 @@ def build_job(tool, form, job_id):
             raise BadRequest(f"'{k}' must be one of {', '.join(map(str, choices))}")
         args.extend([f, str(v)])
 
+    def style_args(allow_art=False):
+        """--style from the style menu or the typed look; --lora for a style LoRA (Flux)."""
+        typed = _s(form, "style_text", maxlen=300)
+        st = typed or _s(form, "style")
+        if st:
+            if not typed and st not in styles.STYLES and st != styles.NONE and not (allow_art and st == "art"):
+                raise BadRequest("unknown style")
+            if st != styles.DEFAULT:
+                args.extend(["--style", st])
+        lora = _s(form, "lora")
+        if lora:
+            info = loras.installed(lora) if loras.NAME_RE.fullmatch(lora) else None
+            if not info or info.get("kind") != "style" or info.get("base") != "flux":
+                raise BadRequest("pick a style LoRA trained for Flux")
+            args.extend(["--lora", lora])
+        opt("hands", "--hands", choices=["separate", "natural"])
+
     if tool == "make3d":
         desc = _s(form, "description")
         if not desc:
@@ -268,7 +286,19 @@ def build_job(tool, form, job_id):
         opt("tris", "--tris", int, 500, 500000)
         opt("tex", "--tex", int, 256, 8192, choices=[512, 1024, 2048, 4096])
         flag("no_rig", "--no-rig")
-        return "make3d", args, f"3D: {desc}", name
+        style_args()
+        st = _s(form, "style_text") or _s(form, "style")
+        return "make3d", args, f"3D: {desc}" + (f" ({styles.label(st)})" if st and st != styles.DEFAULT else ""), name
+    if tool == "makevrm":   # a rigged model in the library -> Open WebUI voice avatar
+        name = _s(form, "name", required=True)
+        if not re.fullmatch(r"[\w-]+", name) or name in NAMED_DIRS or \
+                not os.path.isfile(os.path.join(OUT, name, f"{name}.blend")) or \
+                not os.path.isfile(os.path.join(OUT, name, f"{name}-joints.json")):
+            raise BadRequest("voice avatars are made from rigged characters in the library")
+        args.append(name)
+        opt("mouth", "--mouth", float, 0.3, 2)
+        flag("no_mouth", "--no-mouth")
+        return "makevrm", args, f"Voice avatar: {name}", name
     if tool == "art3d":
         # mode: "pose" = character art in any pose, redrawn onto a template (art3d);
         #       "posed" = character already in an A/T-pose, used as-is; "object" = used as-is, no rig.
@@ -304,6 +334,7 @@ def build_job(tool, form, job_id):
             opt("options", "--options", int, 1, 6)
             flag("stop", "--stop")
             flag("face", "--face")
+            style_args(allow_art=True)
         else:
             args += ["--image", image, "--name", name]
             if mode == "object":
@@ -652,7 +683,7 @@ DEFAULT_SECS = {"makeimage": 35, "makeimage:edit": 65, "makeimage:lora": 40, "ma
                 "storyboard:render:draft": 600, "storyboard:join": 20, "storyboard:join:draft": 15,
                 "make2d:new": 35, "make2d:sprites": 90, "make2d:portrait": 420, "make2d:pack": 20,
                 "charlora:dataset": 1500, "charlora:caption": 150, "charlora:train": 9.6, "charlora:train:zimage": 10.9,
-                "charlora:train:chroma": 20.5, "charlora:install": 5}
+                "charlora:train:chroma": 20.5, "charlora:install": 5, "makevrm": 8}
 
 
 _sprite_sets = None
@@ -1546,7 +1577,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/loras":
             return self.send(200, loras.installed_list())
         if path == "/api/presets":
-            return self.send(200, {"presets": PRESETS, "defaults": DEFAULTS})
+            return self.send(200, {"presets": PRESETS, "defaults": DEFAULTS,
+                                   "styles": {k: {"label": v["label"], "note": v["note"]} for k, v in styles.STYLES.items()},
+                                   "picture_styles": {k: {"label": l, "text": t} for k, (l, t) in styles.PICTURE.items()}})
         m = re.fullmatch(r"/api/story/([\w-]+)", path)
         if m:
             info = story_info(m.group(1))

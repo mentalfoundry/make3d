@@ -19,9 +19,18 @@ function applyPrefill(page) {
   const p = pendingPrefill;
   if (!p || p.page !== page) return;
   pendingPrefill = null;
+  const put = (el, v) => { el.value = v; el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); };
+  const has = (sel, v) => [...sel.options].some(o => o.value === v && !o.disabled);
   for (const [k, v] of Object.entries(p.fields)) {
     const el = main.querySelector(`[name="${k}"]`);
-    if (el) { el.value = v; el.dispatchEvent(new Event("input", { bubbles: true })); }
+    const style = main.querySelector("select[data-style]");
+    if (k === "style" && style) {   // the style menu: a listed look, or Custom… with the text
+      if (has(style, v)) put(style, v);
+      else { put(style, "custom"); put(style.parentElement.querySelector("input[type=text]"), v); }
+    } else if (k === "lora" && !el) {   // style LoRAs are in the style menu, the rest under Advanced
+      if (style && has(style, "lora:" + v)) put(style, "lora:" + v);
+      else { const c = main.querySelector("[name=char_lora]"); if (c) put(c, v); }
+    } else if (el) put(el, v);
   }
   const first = main.querySelector(`[name="${Object.keys(p.fields)[0]}"]`);
   if (first) { first.scrollIntoView({ block: "center" }); first.classList.add("prefilled"); setTimeout(() => first.classList.remove("prefilled"), 1600); }
@@ -46,7 +55,8 @@ pages.annotate = async function (from) {
   let upload = null;         // a new image not sent yet: { filename, data }
   let lastTarget = null;
   main.innerHTML = `<div class="stack">
-    <div><h2>Annotate</h2><p class="muted">Turn a picture into a prompt: the vision model describes it for the tab you want to use it in. A few seconds, and it runs straight away even while other jobs work.</p></div>
+    <div><h2>Images</h2><p class="muted">Turn a picture into a prompt: the vision model describes it for what you want to make with it. A few seconds, and it runs straight away even while other jobs work.</p></div>
+    ${sectionSwitch("image", "#annotate")}
     <div class="card stack">
       <div class="ann-drop" id="ann-drop" tabindex="0"><div class="muted" id="ann-empty">Drop an image here, paste one (Ctrl+V), or choose one below</div><img id="ann-img" alt="" hidden></div>
       <div class="row">
@@ -67,7 +77,7 @@ pages.annotate = async function (from) {
       <h3 style="margin:0">Description</h3>
       <textarea id="ann-text" rows="7" aria-label="description"></textarea>
       <div class="row"><button type="button" id="ann-copy">Copy</button><span class="muted small">Use in</span><span class="row" id="ann-use" style="gap:6px"></span>
-        <button type="button" id="ann-test" title="Draw the description with Text to 2D and compare it with the original">Test it</button></div>
+        <button type="button" id="ann-test" title="Draw the description in Images and compare it with the original">Test it</button></div>
       <div id="ann-test-out"></div>
     </div></div>`;
 
@@ -123,8 +133,8 @@ pages.annotate = async function (from) {
   const useButtons = target => {
     const text = () => $("#ann-text").value.trim();
     const uses = target === "style"
-      ? [["2D", () => sendTo("image", { style: text() })], ["Storyboard", () => sendTo("story", { style: text() })]]
-      : [["2D", () => sendTo("image", { prompt: text() })], ["3D", () => sendTo("3d", { description: text() })],
+      ? [["Images", () => sendTo("image", { style: text() })], ["Storyboard", () => sendTo("story", { style: text() })]]
+      : [["Images", () => sendTo("image", { prompt: text() })], ["3D model", () => sendTo("3d", { description: text() })],
          ["Video", () => sendTo("video", { prompt: text() })], ["Storyboard", () => sendTo("story", { idea: text() })]];
     $("#ann-use").innerHTML = uses.map(([t], i) => `<button type="button" class="small" data-use="${i}">${t}</button>`).join("");
     $("#ann-use").querySelectorAll("[data-use]").forEach(b => b.onclick = uses[+b.dataset.use][1]);
