@@ -306,11 +306,18 @@ const pages = {
     toolPage({
       title: "3D model", tool: "make3d", top: sectionSwitch("3d", "#3d"),
       intro: `Describe a character or object and pick what kind of asset it is. Flux draws a concept (characters in an A-pose), TRELLIS builds the mesh, Blender cleans, textures and rigs it. Expect 10–20 minutes for a character.`,
-      check: v => { if (v.preset === "_prop") { delete v.preset; v.prop = true; } },
+      check: v => {
+        if (v.preset === "_prop") { delete v.preset; v.prop = true; }
+        // Pick first: draw 2 concepts and stop (unless Variations asks for more), then build the chosen one
+        if (v.preview && !v.options) v.options = 2;
+        delete v.preview;
+      },
       fields: [
         F.area("description", "Description", { req: true, ph: "a dwarf blacksmith with a leather apron and a braided red beard" }),
         F.sel("preset", "Asset type", await presetOptions(), { help: "Sets triangles, textures, detail and size", note: true }),
         ...await styleFields(false),
+        F.check("preview", "Pick from 2 concepts before building", { value: true, full: true,
+          help: "About a minute to draw them, then choose one with 'Make 3D from this' and the 10–20 minute build starts. Untick to build straight away" }),
         F.sel("template", "Pose template", await templateOptions(), { adv: "Body", help: "Body shape and pose" }),
         F.num("height", "Height (m)", { adv: "Body", min: 0.05, max: 50, ph: "1.8 / 1.0" }),
         F.sel("resolution", "TRELLIS resolution", [["", "default"], "512", "1024", "1536"], { adv: "Quality", help: "Default: 1024 characters, 512 objects" }),
@@ -331,12 +338,12 @@ const pages = {
                    ["posed", "Character already in an A- or T-pose: use as-is"],
                    ["object", "Object or structure: use as-is"]];
     // From a concept/pose option in the library: it's already posed (or an object)
-    let mode = "pose";
+    let mode = "pose", made = null;
     if (from) {
       mode = "posed";
       const jobs = await api("api/jobs").catch(() => []);
-      const j = jobs.find(j => j.outdir === from.split("/")[0] && j.tool === "make3d");
-      if (j && (j.form.prop || presetData?.presets[j.form.preset]?.kind === "prop")) mode = "object";
+      made = jobs.find(j => j.outdir === from.split("/")[0] && j.tool === "make3d");
+      if (made && (made.form.prop || presetData?.presets[made.form.preset]?.kind === "prop")) mode = "object";
     }
     await presetOptions();
     toolPage({
@@ -376,7 +383,13 @@ const pages = {
     };
     form.elements.mode.addEventListener("change", sync);
     sync();
+    // A concept picked from Text to 3D: build it with the settings that job was given
+    if (made) for (const k of ["preset", "height", "tris", "tex"]) {
+      const v = made.form[k], el = form.elements[k];
+      if (v && el && (el.tagName !== "SELECT" || [...el.options].some(o => o.value === String(v)))) el.value = v;
+    }
     presetHints(form);
+    form.refreshAdv();
   },
 
   async image(from) {
@@ -754,12 +767,58 @@ async function folderPage(path) {
   // Rigged characters (the rigger leaves <name>-joints.json) can become an Open WebUI voice avatar
   const rigged = item?.kind === "model" && item.files.includes(`${item.name}-joints.json`) && item.files.includes(`${item.name}.blend`);
   const hasVrm = rigged && item.files.includes(`${item.name}.vrm`);
-  main.innerHTML = `<div class="row spread"><p class="small" style="margin:0"><a href="#library">Library</a> / ${crumbs}</p>
-    <span class="row">${rigged ? `<button class="small" id="make-vrm" title="Make a VRM avatar for Open WebUI voice calls: T-pose, a jaw that moves with the voice, VRM bone names. Takes a few seconds.">${hasVrm ? "Remake voice avatar" : "Make voice avatar"}</button>` : ""}
-    ${item ? itemButtons(item.path, item.name) : ""}</span></div>
-    ${hasVrm ? `<p class="small muted" style="margin:8px 0 0">Voice avatar: <a href="${outUrl(`${path}/${item.name}.vrm`)}?dl=1" download>${esc(item.name)}.vrm</a>. In Open WebUI: Workspace › Models › edit a model › Voice avatar › upload it.</p>` : ""}
-    <div id="out" style="margin-top:12px">Loading…</div>`;
-  if (item) bindItemButtons(main, p => { location.hash = p ? `#library/${p}` : "#library"; });
+  const built = item?.kind === "model" && item.files.includes(`${item.name}.glb`);
+  const dl = f => item.files.includes(f) ? `<a href="${outUrl(`${path}/${f}`)}?dl=1" download>${esc(f.split(".").pop().toUpperCase())}</a>` : "";
+  // A model's page is where you go next: put it in a picture, a video or a storyboard (as a
+  // <reference>), make it into a voice avatar, or make another version of it
+  const steps = built ? `<div class="card stack next-steps"><div class="row spread"><h3 style="margin:0">Next steps</h3>
+      <span class="small muted">Download: ${[`${item.name}.glb`, `${item.name}.fbx`, `${item.name}.blend`, `${item.name}.vrm`].map(dl).filter(Boolean).join(" · ")}</span></div>
+      <div class="row">
+        <button class="small" data-next="image" title="Images, with this model as a reference in the prompt">Put in a picture</button>
+        <button class="small" data-next="video" title="One video clip that starts with this model in the shot">Put in a video</button>
+        <button class="small" data-next="story" title="A storyboard with this model in the cast: it looks the same in every shot">Cast in a storyboard</button>
+        ${rigged ? `<button class="small" id="make-vrm" title="Make a VRM avatar for Open WebUI voice calls: T-pose, a jaw that moves with the voice, VRM bone names. Takes a few seconds.">${hasVrm ? "Remake voice avatar" : "Make voice avatar"}</button>` : ""}
+        <button class="small" data-next="again" title="3D model, filled in with the description and style this one was made with">Make another version</button>
+      </div>
+      ${hasVrm ? `<p class="small muted" style="margin:0">Voice avatar: <a href="${outUrl(`${path}/${item.name}.vrm`)}?dl=1" download>${esc(item.name)}.vrm</a>. In Open WebUI: Workspace › Models › edit a model › Voice avatar › upload it.</p>` : ""}</div>`
+    : item?.kind === "model" && item.files.some(f => /^(concept|pose)-option-\d+\./.test(f))
+      ? `<div class="notice small">Not built yet: pick a concept below with <b>Make 3D from this</b>.</div>` : "";
+  main.innerHTML = `<div class="stack"><div class="row spread"><p class="small" style="margin:0"><a href="#library">Library</a> / ${crumbs}</p>
+    <span class="row">${item ? itemButtons(item.path, item.name) : ""}</span></div>
+    ${steps}
+    <div id="out">Loading…</div></div>`;
+  if (item) bindItemButtons(main.querySelector(".row.spread"), p => { location.hash = p ? `#library/${p}` : "#library"; });
+  main.querySelectorAll("[data-next]").forEach(b => b.onclick = async () => {
+    const ref = `<${item.name}>`;
+    switch (b.dataset.next) {
+      case "image": return sendTo("image", { prompt: `${ref} ` });
+      case "video": return sendTo("video", { prompt: `The ${ref} ` });
+      case "story": return sendTo("story", { idea: `${ref} ` });
+      case "again": {   // the job that made it, newest first; a new name so the original stays
+        const taken = new Set((await api("api/library").catch(() => [])).map(x => x.name));
+        const base = item.name.replace(/-\d+$/, "");
+        let n = 2; while (taken.has(`${base}-${n}`)) n++;
+        const name = `${base}-${n}`;
+        const jobs = await api("api/jobs").catch(() => []);
+        const mine = jobs.filter(j => j.outdir === item.name && ["make3d", "art3d"].includes(j.tool));
+        const j = mine.find(j => !j.form.from) || mine[0];   // the run that started it, not the build of a picked concept
+        if (j?.tool === "art3d") {   // from the art it was made from (kept in the folder), with the same settings
+          const art = item.files.find(f => /^art\.(png|jpe?g|webp)$/i.test(f));
+          const g = j.form;
+          pendingPrefill = { page: "art", fields: Object.fromEntries(Object.entries({ name, mode: g.mode, preset: g.preset, hint: g.hint,
+            style: g.lora ? undefined : g.style_text || g.style, lora: g.lora, hands: g.hands, pose: g.pose }).filter(([, v]) => v)) };
+          if (g.face) pendingPrefill.fields.face = true;
+          location.hash = art ? `#art/${encodeURIComponent(item.name)}/${encodeURIComponent(art)}` : "#art";
+          return;
+        }
+        const f = j?.form || {};
+        if (!f.description && item.files.includes("description.txt"))   // made on the command line
+          f.description = (await fetch(outUrl(`${path}/description.txt`)).then(r => r.ok ? r.text() : "")).trim();
+        return sendTo("3d", Object.fromEntries(Object.entries({ name, description: f.description, preset: f.prop && !f.preset ? "_prop" : f.preset,
+          style: f.lora ? undefined : f.style_text || f.style, lora: f.lora, hands: f.hands }).filter(([, v]) => v)));
+      }
+    }
+  });
   const mv = $("#make-vrm");
   if (mv) mv.onclick = async () => {
     mv.disabled = true;
@@ -773,10 +832,16 @@ async function folderPage(path) {
 
 async function jobPage(id) {
   let since = 0, logText = "", last = null;
-  main.innerHTML = `<p class="small"><a href="#jobs">Jobs</a></p><div id="job-head"></div>
+  main.innerHTML = `<p class="small"><a href="#jobs">Jobs</a></p><div id="job-head"></div><div id="pick-note" style="margin-top:12px"></div>
     <div class="card stack"><div class="row spread"><h3 style="margin:0">Log</h3><label class="check" style="padding:0"><input type="checkbox" id="follow" checked><span class="small">Follow</span></label></div><pre class="log" id="log"></pre></div>
     <div class="card stack"><h3>Output</h3><div id="out" class="muted">Appears here as the job produces files.</div></div>`;
-  const refreshOut = async j => { $("#out").innerHTML = await outputsHtml(j.outdir); };
+  const refreshOut = async j => {
+    const html = await outputsHtml(j.outdir);
+    $("#out").innerHTML = html;
+    // Concepts drawn and the job stopped: the next step is picking one, below the log
+    const picks = j.status === "done" && ["make3d", "art3d"].includes(j.tool) && html.includes('class="pick"') && !html.includes("<model-viewer");
+    $("#pick-note").innerHTML = picks ? `<div class="notice">The concepts are ready. <a href="#out" onclick="document.getElementById('out').scrollIntoView({behavior:'smooth'});return false">Pick one</a> with <b>Make 3D from this</b> to build it.</div>` : "";
+  };
   const tick = async () => {
     const j = await api(`api/jobs/${id}?since=${since}`);
     if (j.log_start < since) logText = "";

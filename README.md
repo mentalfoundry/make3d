@@ -866,8 +866,14 @@ Then open `http://localhost:7870/` on this machine.
   - a character already in an A- or T-pose: used as-is
   - an object or structure: used as-is
 
-  Concept and pose variations (Advanced › Variations, or "Stop after the pose candidates")
-  each get a **Make 3D from this** button, which opens *From an image* with it already chosen.
+  By default *From a description* first draws 2 concepts and stops (about a minute), so a bad
+  concept doesn't cost a 15-minute build: pick one with **Make 3D from this** on the job page
+  and the build starts with the settings you chose (asset type, height, triangles, textures).
+  Untick *Pick from 2 concepts before building* to build straight away. Pose variations
+  ("Stop after the pose candidates") work the same way.
+- **Next steps.** A built model's library page has buttons to put it in a picture, a video
+  or a storyboard (as a `<reference>`), make or remake its voice avatar, and *Make another
+  version*: the form it was made with, filled in again under a new name, so the original stays.
 - **Video from a prompt or a storyboard.** The Video page makes one clip from a prompt, or
   switch to *Render a storyboard* to render one of your storyboards into a multi-shot scene.
   That tab shows its keyframes and warns about missing or WEAK ones, with the same render options

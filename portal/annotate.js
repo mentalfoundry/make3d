@@ -19,7 +19,7 @@ function applyPrefill(page) {
   const p = pendingPrefill;
   if (!p || p.page !== page) return;
   pendingPrefill = null;
-  const put = (el, v) => { el.value = v; el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); };
+  const put = (el, v) => { if (el.type === "checkbox") el.checked = !!v; else el.value = v; el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); };
   const has = (sel, v) => [...sel.options].some(o => o.value === v && !o.disabled);
   for (const [k, v] of Object.entries(p.fields)) {
     const el = main.querySelector(`[name="${k}"]`);
