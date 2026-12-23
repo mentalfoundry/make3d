@@ -452,3 +452,8 @@ header.menu-open nav .nav-sep { display: none; }
   .pack-clips td { border: 0; padding: 2px 0; width: auto !important; }
   .pack-clip-acts > div { justify-content: flex-start; min-width: 0; }
 }
+
+.pk-file { display: flex; flex-direction: column; gap: 6px; }
+.pk-file > span { font-weight: 600; font-size: .88rem; }
+.pk-file > span .help { display: block; font-weight: 400; color: var(--muted); font-size: .8rem; margin-top: 2px; }
+.pk-file audio { height: 32px; max-width: 100%; }

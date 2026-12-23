@@ -10,6 +10,8 @@ It also writes body animations to <name>/voice-animations/ (tools/vrma.py): idle
 and speaking clips, so the avatar visibly changes state in a call (without them Open WebUI
 plays the same built-in idle for all three), and gestures the chat model can play: wave, nod,
 head_shake, shrug, think, bow, clap. They work on any VRM, so one set serves every avatar.
+A character pack (makepack) adds its text-to-motion clips to the same folder; those win over
+these where the names match, and are never overwritten here.
 
 Examples:
   makevrm knight                     # ~/3d/out/knight/knight.vrm
@@ -20,7 +22,7 @@ Examples:
 
 In Open WebUI: Workspace > Models > edit the model > Voice avatar > upload the .vrm, then
 the idle/listening/speaking clips to their states, and each gesture with its name and the
-description from voice-animations/gestures.json. The avatar shows in voice calls.
+description, all listed in voice-animations/openwebui.json. The avatar shows in voice calls.
 """
 import argparse, os, subprocess, sys, time
 
@@ -71,7 +73,7 @@ def main():
     if r.returncode != 0:
         err = [l for l in (r.stdout + r.stderr).splitlines() if l.strip() and not l.startswith(("Fra:", "Blender"))]
         sys.exit("vrm_export.py failed:\n" + "\n".join(err[-25:]))
-    anims = []
+    anims = None
     if not a.no_animations:
         progress.report(0.95, "body animations")
         anims = vrma.make_all(os.path.join(d, "voice-animations"), a.arms)
@@ -89,11 +91,12 @@ def main():
         print(f"  warning: Open WebUI takes up to {MAX_MIB} MiB; re-make the model with a smaller --tex")
     if anims:
         print(f"  animations: {d}/voice-animations/")
-        print("    states:   " + ", ".join(f"{n}.vrma" for _, k, n, _ in anims if k == "state"))
+        if anims.get("pack"):
+            print("    (character pack clips, plus the hand-keyed ones it doesn't replace)")
+        print("    states:   " + ", ".join(f"{s}: {f}" for s, f in anims["states"].items()))
         print("    gestures (name: description to paste):")
-        for _, k, n, desc in anims:
-            if k == "gesture":
-                print(f"      {n}: {desc}")
+        for g in anims["gestures"]:
+            print(f"      {g['name']}: {g['description']}")
     print("  Open WebUI: Workspace > Models > edit a model > Voice avatar > upload the .vrm"
           + (", then each state's clip and the gestures" if anims else ""))
 

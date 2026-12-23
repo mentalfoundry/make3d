@@ -6,10 +6,13 @@
   makepack mira --only animations # redo one part (model, vrm, looks, animations,
                                   #   backgrounds, voice, persona, previews)
 
-Builds out/<name>/pack/:
+Animations go to out/<name>/voice-animations/, next to the hand-keyed clips makevrm puts
+there (tools/vrma.py): <id>.vrma for idles, thinking, listening, speaking and emotes (Kimodo
+text-to-motion, see makevrma). Pack clips win where names match; the hand-keyed ones fill in
+any Open WebUI state or gesture the pack doesn't have. voice-animations/openwebui.json says
+which clip goes where. The rest goes to out/<name>/pack/ (the zip has both):
   <name>.vrm             avatar: humanoid rig, feet on the floor, blink, moods, mouth shapes
   looks/<id>.vrm         extra outfits (same character, redrawn by Flux, rebuilt by make3d)
-  animations/<id>.vrma   idles, thinking, emotes (Kimodo text-to-motion, see makevrma)
   backgrounds/<id>.png   scene backgrounds (makeimage)
   voice.wav              a voice sample (your reference clip, or MOSS-TTS from the description)
   persona.txt            name, personality and system prompt to paste into Utsuwa
@@ -25,6 +28,7 @@ import argparse, json, os, re, shutil, struct, subprocess, sys, time
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
 import progress  # noqa: E402
+import vrma  # noqa: E402
 
 HOME3D = os.path.dirname(TOOLS)
 OUT = os.path.join(HOME3D, "out")
@@ -32,6 +36,12 @@ TEMPLATE = os.path.join(HOME3D, "templates", "charpack.yaml")
 PY = sys.executable
 PARTS = ["model", "vrm", "looks", "animations", "backgrounds", "voice", "persona", "previews"]
 ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
+GROUPS = (("idles", True), ("thinking", True), ("listening", True), ("speaking", True), ("emotes", False))
+
+
+def anim_dir(name):
+    """Where a pack's clips go: the character's voice-animations folder, shared with makevrm."""
+    return os.path.join(OUT, name, "voice-animations")
 
 
 def log(msg):
@@ -82,7 +92,7 @@ def problems(cfg):
         errs.append("character.name is empty")
     anims = cfg.get("animations") or {}
     seen = set()
-    for group in ("idles", "thinking", "speaking", "emotes"):
+    for group, _ in GROUPS:
         for c in anims.get(group) or []:
             cid = c.get("id", "")
             if not ID_RE.match(cid):
@@ -113,6 +123,8 @@ def problems(cfg):
     m = cfg.get("model") or {}
     if m.get("source", "prompt") == "prompt" and not (m.get("prompt") or "").strip():
         errs.append("model: describe the character")
+    if m.get("source") == "art" and not (m.get("image") or "").strip():
+        errs.append("model: pick the picture to build from")
     if m.get("source") not in (None, "prompt", "art", "existing"):
         errs.append("model.source must be prompt, art or existing")
     return errs
@@ -163,7 +175,7 @@ def vrm_height(path):
     return max(a["max"][1] for a in pos) - min(a["min"][1] for a in pos)
 
 
-def part_vrm(cfg, base, pack, name):
+def part_vrm(cfg, base, pack, name):   # makevrm also writes the hand-keyed clips
     e = cfg.get("expressions") or {}
     args = [base]
     if e.get("enabled") is False:
@@ -173,6 +185,8 @@ def part_vrm(cfg, base, pack, name):
     dst = os.path.join(pack, f"{name}.vrm")
     shutil.copy2(src, dst)
     log(f"  -> {os.path.relpath(dst, OUT)}")
+    if base != name:   # an existing model: its clips went to out/<base>; the pack's folder needs them
+        vrma.make_all(anim_dir(name))
     return dst
 
 
@@ -217,13 +231,13 @@ def make_look(lk, base, concept, pack, main_h, force):
 def clip_list(cfg):
     a = cfg.get("animations") or {}
     clips = []
-    for group, loop in (("idles", True), ("thinking", True), ("speaking", True), ("emotes", False)):
+    for group, loop in GROUPS:
         for c in a.get(group) or []:
             clips.append(dict(c, loop=c.get("loop", loop), group=group))
     return clips
 
 
-def part_animations(cfg, pack, only_clips=None):
+def part_animations(cfg, name, only_clips=None):
     clips = clip_list(cfg)
     if only_clips:
         missing = set(only_clips) - {c["id"] for c in clips}
@@ -232,7 +246,7 @@ def part_animations(cfg, pack, only_clips=None):
         clips = [c for c in clips if c["id"] in only_clips]
     if not clips:
         log("  no animations in the file"); return
-    adir = os.path.join(pack, "animations")
+    adir = anim_dir(name)
     os.makedirs(adir, exist_ok=True)
     batch = os.path.join(adir, ".clips.json")
     json.dump(clips, open(batch, "w"), indent=1)
@@ -289,20 +303,30 @@ def part_persona(cfg, pack, name):
                         "app_mode": ch.get("app_mode", "companion")},
           "idle": [c["id"] for c in clips if c["group"] == "idles"],
           "thinking": next((c["id"] for c in clips if c["group"] == "thinking"), None),
-          "emotes": [{"file": f"animations/{c['id']}.vrma", "action_id": c["id"],
+          "emotes": [{"file": f"voice-animations/{c['id']}.vrma", "action_id": c["id"],
                       "name": c.get("name") or c["id"].replace("_", " ").title(),
                       "description": c.get("description") or c["prompt"], "companion_can_use": True}
                      for c in clips if c["group"] == "emotes"]}
     json.dump(ut, open(os.path.join(pack, "utsuwa.json"), "w"), indent=1, ensure_ascii=False)
 
-    first = lambda g: next((c["id"] for c in clips if c["group"] == g), None)
-    states = {k: f"animations/{v_}.vrma" for k, v_ in
-              (("idle", first("idles")), ("listening", first("thinking") or first("idles")),
-               ("speaking", first("speaking"))) if v_}
+    # Open WebUI: the pack's clips first, the hand-keyed ones for whatever is missing
+    adir = anim_dir(name)
+    made = lambda cid: os.path.isfile(os.path.join(adir, f"{cid}.vrma"))
+    first = lambda *gs: next((c["id"] for g in gs for c in clips if c["group"] == g), None)
+    states = {}
+    for st, pick in (("idle", first("idles")),
+                     ("listening", first("listening") or ("listening" if made("listening") else first("thinking"))),
+                     ("speaking", first("speaking") or ("speaking" if made("speaking") else None))):
+        if pick or made(st):
+            states[st] = pick or st
+    gestures = [(c["id"], c.get("description") or c["prompt"]) for c in clips if c["group"] == "emotes"]
+    taken = {c["id"] for c in clips}
+    gestures += [(n, d) for n, (_, d) in vrma.GESTURES.items() if n not in taken and made(n)]
+    os.makedirs(adir, exist_ok=True)
+    m = vrma.write_manifest(adir, states, gestures, pack=True)
     ow = {"voice_avatar": f"{name}.vrm",
-          "states": states,
-          "gestures": [{"name": c["id"], "description": c.get("description") or c["prompt"],
-                        "file": f"animations/{c['id']}.vrma"} for c in clips if c["group"] == "emotes"][:16]}
+          "states": {k: f"voice-animations/{f}" for k, f in m["states"].items()},
+          "gestures": [dict(g, file=f"voice-animations/{g['file']}") for g in m["gestures"]]}
     json.dump(ow, open(os.path.join(pack, "openwebui.json"), "w"), indent=1, ensure_ascii=False)
     log("  -> persona.txt, utsuwa.json, openwebui.json")
 
@@ -314,7 +338,7 @@ def part_previews(cfg, name, pack):
         log("  no avatar yet (build the vrm part first); skipping previews")
         return
     vrma_preview.render_expressions(vrm, os.path.join(pack, "faces.png"))
-    adir = os.path.join(pack, "animations")
+    adir = anim_dir(name)
     clips = [os.path.join(adir, f"{c['id']}.vrma") for c in clip_list(cfg)
              if os.path.isfile(os.path.join(adir, f"{c['id']}.vrma"))]
     if clips:
@@ -333,8 +357,10 @@ def write_readme(cfg, name, pack):
          f"| `{name}.vrm` | The avatar (VRM 1.0): humanoid rig, blink, happy/angry/sad/relaxed/surprised, aa/ih/ou/ee/oh |"]
     if have("looks"):
         r.append("| `looks/*.vrm` | Extra outfits of the same character |")
-    if have("animations"):
-        r.append("| `animations/*.vrma` | " + ", ".join(c["id"] for c in clips) + " |")
+    if os.path.isdir(anim_dir(name)):
+        r.append("| `voice-animations/*.vrma` | " + ", ".join(c["id"] for c in clips)
+                 + ", plus the hand-keyed idle/listening/speaking and gestures (in the zip, or"
+                 f" `~/3d/out/{name}/voice-animations/`) |")
     if have("backgrounds"):
         r.append("| `backgrounds/*.png` | Scene backgrounds |")
     r += ["| `voice.wav` | Voice sample / reference clip |",
@@ -350,6 +376,8 @@ def write_readme(cfg, name, pack):
             r.append(f"   - `{c['id']}.vrma` as an **idle**")
         elif c["group"] == "thinking":
             r.append(f"   - `{c['id']}.vrma` as the **thinking** clip")
+        elif c["group"] == "listening":
+            pass   # Open WebUI only
     for c in em:
         r.append(f"   - `{c['id']}.vrma` as an **emote**: name \"{c.get('name') or c['id']}\", description "
                  f"\"{c.get('description') or c['prompt']}\", and turn on **Companion can use**")
@@ -396,6 +424,11 @@ def main():
 
     path, cfg = load(a.pack)
     check(cfg)
+    # files picked in the portal are stored next to charpack.yaml, by name
+    for sect, key in (("voice", "reference_wav"), ("model", "image")):
+        v = (cfg.get(sect) or {}).get(key) or ""
+        if v and not os.path.isabs(os.path.expanduser(v)):
+            cfg[sect][key] = os.path.join(os.path.dirname(os.path.abspath(path)), v)
     name = slug(os.path.basename(os.path.dirname(path)) if os.path.basename(path) == "charpack.yaml"
                 else cfg["character"]["name"])
     pack = os.path.join(OUT, name, "pack")
@@ -423,7 +456,7 @@ def main():
             elif p == "looks":
                 part_looks(cfg, name, base, pack, a.rebuild_looks)
             elif p == "animations":
-                part_animations(cfg, pack, a.clips.split(",") if a.clips else None)
+                part_animations(cfg, name, a.clips.split(",") if a.clips else None)
             elif p == "backgrounds":
                 part_backgrounds(cfg, name, pack)
             elif p == "voice":

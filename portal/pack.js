@@ -10,13 +10,16 @@ const PACK_PARTS_INFO = {
 };
 const ANIM_GROUPS = [
   ["idles", "Idles", "Utsuwa cycles these; Open WebUI plays the first while idle. They loop.", true],
-  ["thinking", "Thinking", "Utsuwa: loops until the reply starts. Open WebUI: the listening state.", true],
+  ["thinking", "Thinking", "Utsuwa only: loops until the reply starts.", true],
+  ["listening", "Listening", "Open WebUI only: plays while you talk.", true],
   ["speaking", "Speaking", "Open WebUI only (Utsuwa's talking motion is built in).", true],
   ["emotes", "Emotes and gestures", "One-off clips the chat model picks by name and description (Utsuwa emotes, Open WebUI gestures, up to 16).", false],
 ];
 const EXPRESSIONS = ["happy", "angry", "sad", "relaxed", "surprised", "blink", "aa", "ih", "ou", "ee", "oh"];
-const packFile = (name, rel, files) => outUrl(`${name}/pack/${rel}`) + (files?.[rel] ? `?v=${files[rel].mtime}` : "");
-const packDl = (name, rel) => outUrl(`${name}/pack/${rel}`) + "?dl=1";
+// Files are pack/ paths, except the clips: voice-animations/ sits beside pack/ (shared with makevrm)
+const packPath = (name, rel) => rel.startsWith("voice-animations/") ? `${name}/${rel}` : `${name}/pack/${rel}`;
+const packFile = (name, rel, files) => outUrl(packPath(name, rel)) + (files?.[rel] ? `?v=${files[rel].mtime}` : "");
+const packDl = (name, rel) => outUrl(packPath(name, rel)) + "?dl=1";
 const clipsOf = cfg => ANIM_GROUPS.flatMap(([g]) => (cfg.animations?.[g] || []).map(c => ({ ...c, group: g })));
 const idOk = s => /^[a-z][a-z0-9_]{0,47}$/.test(s);
 const toId = s => { const v = String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40); return /^[a-z]/.test(v) ? v : v ? "x_" + v : ""; };
@@ -35,7 +38,7 @@ pages.pack = async function (name) {
   const rigged = lib.filter(x => x.kind === "model" && x.files.includes(`${x.name}-joints.json`) && x.files.includes(`${x.name}.blend`)).map(x => x.name);
   const t = tpl.config;
   main.innerHTML = `<div class="stack">
-    <div><h2>Character packs</h2><p class="muted">A VRM companion and everything that goes with it: the avatar with blinking, moods and mouth shapes, extra outfits, animations made from text (idles, thinking, speaking, emotes), backgrounds, a voice sample and the persona, ready for <b>Utsuwa</b> and <b>Open WebUI</b> voice calls.</p></div>
+    <div><h2>Character packs</h2><p class="muted">A VRM companion and everything that goes with it: the avatar with blinking, moods and mouth shapes, extra outfits, animations made from text (idles, thinking, listening, speaking, emotes), backgrounds, a voice sample and the persona, ready for <b>Utsuwa</b> and <b>Open WebUI</b> voice calls.</p></div>
     ${packs.length ? `<div class="tiles">${packs.map(p => `<div class="tile"><a href="#pack/${encodeURIComponent(p.name)}">
       <div class="thumb"${p.thumb ? ` style="background-image:url('${outUrl(p.thumb)}')"` : ""}>${p.thumb ? "" : "☺"}</div></a>
       <div class="cap"><a href="#pack/${encodeURIComponent(p.name)}"><b>${esc(p.title)}</b><span class="kind">${p.built ? "Pack" : "Not built yet"} · ${fmtTime(p.mtime)}</span></a></div></div>`).join("")}</div>` : ""}
@@ -131,9 +134,9 @@ async function packPage(arg) {
       </div>
     </div>
 
-    <div class="card stack"><div class="row spread"><h3 style="margin:0">Animations</h3><span class="small muted">${clips.filter(c => has(`animations/${c.id}.vrma`)).length} of ${clips.length} made</span></div>
+    <div class="card stack"><div class="row spread"><h3 style="margin:0">Animations</h3><span class="small muted">${clips.filter(c => has(`voice-animations/${c.id}.vrma`)).length} of ${clips.length} made</span></div>
       <table class="pack-clips"><thead><tr><th>Clip</th><th>What it does</th><th></th></tr></thead><tbody>
-      ${clips.map(c => { const f = `animations/${c.id}.vrma`, made = has(f);
+      ${clips.map(c => { const f = `voice-animations/${c.id}.vrma`, made = has(f);
         return `<tr><td><b>${esc(c.name || c.id)}</b>${c.name && c.name !== c.id ? ` <code class="small">${esc(c.id)}</code>` : ""}<br><span class="small muted">${esc(ANIM_GROUPS.find(g => g[0] === c.group)[1].toLowerCase())} · ${esc(c.seconds ?? 4)} s</span></td>
           <td class="small">${esc(c.prompt)}${c.description ? `<br><span class="muted">${esc(c.description)}</span>` : ""}</td>
           <td class="pack-clip-acts"><div>${made ? `<button class="small" data-play="${esc(c.id)}" type="button">Play</button>` : `<span class="small muted">not made</span>`}
@@ -178,16 +181,16 @@ async function packPage(arg) {
       const { createViewer } = await import(new URL("static/vrmviewer.js", document.baseURI).href);
       if (!document.body.contains(box)) return;
       packViewer = createViewer(box);
-      const idle = clips.find(c => c.group === "idles" && has(`animations/${c.id}.vrma`));
-      if (idle) packViewer.setIdle(packFile(name, `animations/${idle.id}.vrma`, files));
+      const idle = clips.find(c => c.group === "idles" && has(`voice-animations/${c.id}.vrma`));
+      if (idle) packViewer.setIdle(packFile(name, `voice-animations/${idle.id}.vrma`, files));
       packViewer.setFace(st.face);
       await packViewer.load(packFile(name, vrmRel, files));
       box.querySelector(".pv-msg")?.remove();
     } catch (e) { box.innerHTML = `<p class="error small">The 3D view couldn't start: ${esc(e.message)}</p>`; }
     main.querySelectorAll("[data-play]").forEach(b => b.onclick = () => {
       const c = clips.find(x => x.id === b.dataset.play);
-      packViewer?.play(packFile(name, `animations/${c.id}.vrma`, files), { loop: c.group !== "emotes" });
-      if (c.group !== "emotes" && c.group !== "idles") setTimeout(() => idle && packViewer?.setIdle(packFile(name, `animations/${idle.id}.vrma`, files)), (c.seconds || 4) * 2000);
+      packViewer?.play(packFile(name, `voice-animations/${c.id}.vrma`, files), { loop: c.group !== "emotes" });
+      if (c.group !== "emotes" && c.group !== "idles") setTimeout(() => idle && packViewer?.setIdle(packFile(name, `voice-animations/${idle.id}.vrma`, files)), (c.seconds || 4) * 2000);
     });
     main.querySelectorAll("[data-expr]").forEach(b => b.onclick = () => {
       if (b.dataset.expr === "blink") packViewer?.express("blink", 1, 0.25);
@@ -219,6 +222,13 @@ function settingsForm(name, info, arg, busy) {
     const help = o.help ? `<span class="help">${esc(o.help)}</span>` : "";
     if (o.area) return `<label class="full">${esc(label)}${help}<textarea data-path="${path}">${esc(String(v).trim())}</textarea></label>`;
     if (o.options) return `<label>${esc(label)}${help}<select data-path="${path}">${o.options.map(([k, t]) => `<option value="${esc(k)}"${String(v) === k ? " selected" : ""}>${esc(t)}</option>`).join("")}</select></label>`;
+    if (o.file) {   // a file picked here is uploaded next to charpack.yaml and stored by name
+      const local = v && !/^[\/~]/.test(v), url = local ? outUrl(`${name}/${v}`) + `?v=${Date.now()}` : "";
+      const shown = !v ? `<span class="muted">none</span>` : local ? (o.file === "voice" ? `<audio controls preload="none" src="${url}"></audio>` : `<a href="${url}" target="_blank">${esc(v)}</a>`) : `<code>${esc(v)}</code>`;
+      return `<div class="${o.full ? "full " : ""}pk-file"><span>${esc(label)}${help}</span><input type="hidden" data-path="${path}" value="${esc(v)}">
+        <div class="row">${shown}<label class="button-like small">${v ? "Replace…" : "Choose file…"}<input type="file" data-upload="${o.file}" accept="${o.file === "voice" ? "audio/*,.wav,.mp3,.ogg,.flac,.m4a,.opus" : "image/png,image/jpeg,image/webp"}" hidden></label>
+        ${v ? `<button class="ghost small" type="button" data-clear="${path}">Remove</button>` : ""}<span class="small muted" data-upmsg></span></div></div>`;
+    }
     if (o.check) return `<label class="check"><input type="checkbox" data-path="${path}"${v !== false ? " checked" : ""}><span>${esc(label)}${help}</span></label>`;
     return `<label class="${o.full ? "full" : ""}">${esc(label)}${help}<input type="text" data-path="${path}" value="${esc(v)}"${o.ph ? ` placeholder="${esc(o.ph)}"` : ""}></label>`;
   };
@@ -241,14 +251,14 @@ function settingsForm(name, info, arg, busy) {
     <h4>Voice</h4><div class="grid">
       ${inp("voice.description", "Voice description", { full: true, help: "For the MOSS-TTS sample. Utsuwa's voice is a global setting" })}
       ${inp("voice.sample_text", "Sample line (optional)", { full: true })}
-      ${inp("voice.reference_wav", "Your own reference clip (path on the portal machine, optional)", { full: true })}
+      ${inp("voice.reference_wav", "Your own voice clip (optional)", { full: true, file: "voice", help: "10–20 s of clear speech, any common audio format. Used instead of the description; the first 30 s are kept" })}
     </div>
     <h4>3D model</h4><div class="grid">
-      ${inp("model.source", "Start from", { options: [["prompt", "A description"], ["existing", "A rigged character in the library"], ["art", "Your own art (path on the portal machine)"]] })}
+      ${inp("model.source", "Start from", { options: [["prompt", "A description"], ["existing", "A rigged character in the library"], ["art", "Your own art (a picture of the character)"]] })}
       <span data-msrc="prompt">${inp("model.build", "Body", { options: info.templates.map(n => [n, n]) })}</span>
       <span data-msrc="prompt">${inp("model.style", "Style (optional)")}</span>
       <span data-msrc="existing">${inp("model.name", "Character", { options: info.rigged.map(n => [n, n]) })}</span>
-      <span data-msrc="art">${inp("model.image", "Image path")}</span>
+      <span data-msrc="art" class="full">${inp("model.image", "Picture", { file: "art", full: true, help: "One character, whole body, plain background works best" })}</span>
       <span data-msrc="prompt" class="full">${inp("model.prompt", "What they look like", { area: true })}</span>
       ${inp("expressions.enabled", "Face expressions (blink, moods, mouth shapes)", { check: true })}
     </div>
@@ -283,6 +293,7 @@ function settingsForm(name, info, arg, busy) {
       keys.reduce((a, k) => a[k] ||= {}, cfg)[last] = fresh;
     }
     if (cfg.model.source === "existing") cfg.model = { source: "existing", name: cfg.model.name };
+    else cfg.model.name = "";   // the hidden Character menu still has a value
     return cfg;
   };
   form.addEventListener("click", e => {
@@ -292,6 +303,20 @@ function settingsForm(name, info, arg, busy) {
     if (add) listAt(add.dataset.add).push(add.dataset.add.startsWith("animations") ? { seconds: add.dataset.add.endsWith("emotes") ? 3 : 8 } : {});
     if (del) { const wrap = del.closest("[data-list]"); listAt(wrap.dataset.list).splice(+del.closest(".pack-row").dataset.i, 1); }
     info.config = cfg; settingsForm(name, info, arg, busy); $("#pk-settings").open = true;
+  });
+  // picking a file uploads it, then saves the settings (with any other edits) so it sticks
+  form.querySelectorAll("[data-upload]").forEach(i => i.onchange = async () => {
+    const f = i.files[0], msg = i.closest(".pk-file").querySelector("[data-upmsg]");
+    if (!f) return;
+    msg.textContent = "Uploading…"; msg.classList.remove("error");
+    try {
+      const r = await api(`api/pack/${encodeURIComponent(name)}/upload`, { kind: i.dataset.upload, file: await readFile(f) });
+      i.closest(".pk-file").querySelector("[data-path]").value = r.value;
+      form.requestSubmit();
+    } catch (x) { msg.textContent = x.message; msg.classList.add("error"); }
+  });
+  form.querySelectorAll("[data-clear]").forEach(b => b.onclick = () => {
+    form.querySelector(`[data-path="${b.dataset.clear}"]`).value = ""; form.requestSubmit();
   });
   form.onsubmit = async e => {
     e.preventDefault();

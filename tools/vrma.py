@@ -390,22 +390,55 @@ def write_vrma(path, seconds, loop, pose):
         f.write(struct.pack("<2I", len(blob), 0x004E4942) + bytes(blob))
 
 
+MANIFEST = "openwebui.json"   # in voice-animations/: which clip goes where in Open WebUI
+
+
+def from_text(outdir, cid):
+    """True if <cid>.vrma was made by makevrma (Kimodo): its <cid>.json names the model."""
+    try:
+        with open(os.path.join(outdir, f"{cid}.json")) as f:
+            return "model" in json.load(f)
+    except (OSError, ValueError):
+        return False
+
+
+def read_manifest(outdir):
+    try:
+        with open(os.path.join(outdir, MANIFEST)) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def write_manifest(outdir, states, gestures, pack=False):
+    """states {state: clip id}, gestures [(clip id, description)]. pack=True marks a character
+    pack's manifest (makepack), which makevrm then leaves alone."""
+    m = {"states": {s: f"{c}.vrma" for s, c in states.items()},
+         "gestures": [{"name": n, "description": d, "file": f"{n}.vrma"} for n, d in gestures][:16]}
+    if pack:
+        m["pack"] = True
+    with open(os.path.join(outdir, MANIFEST), "w") as f:
+        json.dump(m, f, indent=1, ensure_ascii=False)
+    old = os.path.join(outdir, "gestures.json")   # the format before the manifest
+    if os.path.exists(old):
+        os.remove(old)
+    return m
+
+
 def make_all(outdir, arms_deg=74.0):
-    """Write every clip to outdir; returns [(file, kind, name, description)]."""
+    """Write the hand-keyed clips to outdir and return its manifest. A clip of the same name
+    made from text (a character pack's, via makevrma) is kept, and so is a pack's manifest:
+    the pack decides which clip plays where, these fill in what it doesn't have."""
     os.makedirs(outdir, exist_ok=True)
     arms = math.radians(arms_deg)
-    made = []
-    for name, fn in STATES.items():
-        p = os.path.join(outdir, f"{name}.vrma")
-        write_vrma(p, *fn(arms))
-        made.append((p, "state", name, ""))
-    for name, (fn, desc) in GESTURES.items():
-        p = os.path.join(outdir, f"{name}.vrma")
-        write_vrma(p, *fn(arms))
-        made.append((p, "gesture", name, desc))
-    with open(os.path.join(outdir, "gestures.json"), "w") as f:
-        json.dump({n: d for _, k, n, d in made if k == "gesture"}, f, indent=1)
-    return made
+    clips = {**{n: fn for n, fn in STATES.items()}, **{n: fn for n, (fn, _) in GESTURES.items()}}
+    for name, fn in clips.items():
+        if not from_text(outdir, name):
+            write_vrma(os.path.join(outdir, f"{name}.vrma"), *fn(arms))
+    m = read_manifest(outdir)
+    if m and m.get("pack"):
+        return m
+    return write_manifest(outdir, {n: n for n in STATES}, [(n, d) for n, (_, d) in GESTURES.items()])
 
 
 if __name__ == "__main__":
@@ -413,5 +446,8 @@ if __name__ == "__main__":
     ap.add_argument("outdir")
     ap.add_argument("--arms", type=float, default=74.0, help="arms hang this many degrees below horizontal (default 74; lower for bulky outfits)")
     a = ap.parse_args()
-    for p, kind, name, _ in make_all(a.outdir, a.arms):
-        print(f"{kind:8} {name:11} {p}")
+    m = make_all(a.outdir, a.arms)
+    for st, f in m["states"].items():
+        print(f"state    {st:11} {f}")
+    for g in m["gestures"]:
+        print(f"gesture  {g['name']:11} {g['file']}")

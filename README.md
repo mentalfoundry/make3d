@@ -778,8 +778,13 @@ VRM 1.0 apps, but only Open WebUI's checks have been run on it.
   - `idle`, `listening` (leans in, head tilted, small nods) and `speaking` (talking hands,
     head and torso movement). Upload each to its state under Voice avatar.
   - Gestures: `wave`, `nod`, `head_shake`, `shrug`, `think`, `bow`, `clap`. Add each with
-    its name and the description in `gestures.json`; the chat model reads the description
+    its name and the description in `openwebui.json` (which also says which clip goes to
+    which state); the chat model reads the description
     and plays the gesture through a `play_animation` tool when it fits.
+
+  A character pack (`makepack`) puts its text-to-motion clips in the same folder: those win
+  where the names match and `makevrm` never overwrites them, and the hand-keyed clips fill in
+  any state or gesture the pack doesn't have. `openwebui.json` then lists the combined set.
 
   The clips are retargeted by bone name, so they work on any VRM. `--arms 65` holds the arms
   further from the body (bulky armour or wide sleeves); `--no-animations` skips them. The
@@ -795,7 +800,7 @@ VRM 1.0 apps, but only Open WebUI's checks have been run on it.
 makevrma "a person waves with the right hand" --id wave --seconds 3
 makevrma "a person stands relaxed, shifting weight" --id idle_sway --seconds 8 --loop
 makevrma "a person nods twice" --id nod --preview knight     # + contact sheet on knight.vrm
-makevrma --batch clips.json --out-dir out/mira/pack/animations
+makevrma --batch clips.json --out-dir out/mira/voice-animations
 ```
 
 Text → VRM animation (`.vrma`, VRMA 1.0) for any VRM avatar: Utsuwa emotes and idles, Open
@@ -846,10 +851,16 @@ makepack mira --only animations,previews    # redo parts
 One YAML file describes a companion; `makepack` builds everything a VRM app can use with it:
 the avatar (`make3d`/`art3d` → `makevrm` with expressions), extra outfits ("looks": Flux
 redraws the concept picture in the new clothes, `make3d` rebuilds it), animations
-(`makevrma`: idles, thinking, speaking, emotes with the names and descriptions the chat model
-picks them by), backgrounds (`makeimage`), a voice sample (your clip, or MOSS-TTS from a
+(`makevrma`: idles, thinking, listening, speaking, emotes with the names and descriptions the
+chat model picks them by; written to `out/<name>/voice-animations/` alongside `makevrm`'s
+hand-keyed clips, which fill in any Open WebUI state or gesture the pack leaves out), backgrounds (`makeimage`), a voice sample (your clip, or MOSS-TTS from a
 description), the persona text, previews, and a `README.md` with upload steps for **Utsuwa**
 and **Open WebUI** voice calls (`utsuwa.json`, `openwebui.json` hold the same settings as data).
+Everything except the clips goes to `out/<name>/pack/`; the zip download has both.
+
+Listening (Open WebUI) and thinking (Utsuwa) are separate clips: a hand on the chin while you
+talk looks odd. Kimodo takes the word "listening" literally (a hand cupped to the ear), so the
+template describes the posture instead: arms relaxed, nodding now and then.
 
 Parts: `model, vrm, looks, animations, backgrounds, voice, persona, previews`. An existing
 model is kept unless `--rebuild-model`; looks likewise with `--rebuild-looks`; `--clips wave,nod`
@@ -861,7 +872,8 @@ with `--only animations` remakes just those clips. A full pack with one look tak
 view (three-vrm, drag to turn, Face for a close-up) that plays every clip and expression, all
 outfits, **Another take** per clip (a new seed, ~20 s), build buttons for everything or single
 parts, a settings editor for every field in `charpack.yaml` (saving rewrites the file without
-its comments), the voice sample, and a zip download of the pack.
+its comments; your own voice clip and art are file pickers: any common audio format, stored as
+`voice-reference.wav` next to the settings, and the picture as `art.<ext>`), the voice sample, and a zip download of the pack.
 
 ## Music and sound effects: `makesound`
 

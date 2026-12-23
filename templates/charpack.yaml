@@ -27,7 +27,9 @@ character:
   author: make3d                  # stored in the VRM's metadata
 
 voice:
-  reference_wav: ""               # your own 10-20 s clip; empty = make a sample from the description
+  reference_wav: ""               # your own 10-20 s clip (a path, or a file name next to this file:
+                                  # the portal's file picker stores voice-reference.wav); empty = make a
+                                  # sample from the description
   description: "a warm, friendly young woman, natural and conversational"
   sample_text: ""                 # what the sample says (default: a short greeting)
 
@@ -37,7 +39,7 @@ model:
     young woman, short silver bob, oversized green hoodie, black leggings, white sneakers
   build: a-pose-female            # pose template: a-pose-male/female/stocky, t-pose-male/female
   style: ""                       # optional: anime, realistic, cartoon, painted, or describe one
-  image: ""                       # for source: art
+  image: ""                       # for source: art (path, or a file next to this file, like voice)
   name: ""                        # for source: existing (defaults to character name)
   seed: null
 
@@ -56,15 +58,20 @@ looks:                            # extra outfits: Flux redraws the concept pict
   - id: summer                    # outfit, make3d rebuilds it. Utsuwa warns if the height
     prompt: "a white summer dress and sandals"   # differs by more than 20 %.
 
-# Animations (.vrma) via makevrma (NVIDIA Kimodo SOMA, text-to-motion on this GPU).
+# Animations (.vrma) via makevrma (NVIDIA Kimodo SOMA, text-to-motion on this GPU), written to
+# out/<name>/voice-animations/ with makevrm's hand-keyed clips, which fill any state or gesture
+# left out here (Open WebUI).
 # Prompts: plain physical wording, "a person ...". Max 10 s each. Ids: a letter, then a-z 0-9 _.
 animations:
   idles:                          # Utsuwa cycles these; Open WebUI uses the first as "idle".
     - { id: idle_sway,    seconds: 8, prompt: "a person stands relaxed, shifting weight gently from foot to foot" }
     - { id: idle_stretch, seconds: 8, prompt: "a person stands and slowly stretches both arms above the head, then relaxes" }
     - { id: idle_look,    seconds: 8, prompt: "a person stands still and looks around slowly, left then right" }
-  thinking:                       # Utsuwa: loops until the reply starts. Open WebUI: "listening".
+  thinking:                       # Utsuwa: loops until the reply starts
     - { id: thinking,     seconds: 6, prompt: "a person stands with one hand on the chin, thinking" }
+  listening:                      # Open WebUI only: while you talk (Utsuwa has no listening clip).
+                                  # Avoid the word "listening": Kimodo cups a hand to the ear.
+    - { id: listening,    seconds: 6, seed: 1, prompt: "a person stands calmly with arms relaxed at the sides, nodding slowly now and then" }
   speaking:                       # Open WebUI only (Utsuwa's talking motion is built in)
     - { id: talking,      seconds: 8, prompt: "a person stands and talks, gesturing gently with both hands" }
   emotes:                         # one-off; the LLM picks by id + description

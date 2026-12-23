@@ -1501,16 +1501,15 @@ def pack_info(name, jobs):
     cfg = load_pack(name)
     if cfg is None:
         return None
-    pdir = os.path.join(OUT, name, "pack")
-    files = {}
-    if os.path.isdir(pdir):
-        for root, _, fs in os.walk(pdir):
+    files = {}   # pack/ files by their path in it; the clips as voice-animations/<id>.vrma
+    for d, prefix in ((os.path.join(OUT, name, "pack"), ""), (makepack.anim_dir(name), "voice-animations/")):
+        for root, _, fs in os.walk(d):
             for f in fs:
                 if f.startswith("."):
                     continue
                 full = os.path.join(root, f)
                 st = os.stat(full)
-                files[os.path.relpath(full, pdir)] = {"size": st.st_size, "mtime": round(st.st_mtime)}
+                files[prefix + os.path.relpath(full, d)] = {"size": st.st_size, "mtime": round(st.st_mtime)}
     active = [{"id": j["id"], "title": j["title"], "status": j["status"], "args": j["args"]}
               for j in jobs.list() if j["tool"] == "makepack" and j["outdir"] == name
               and j["status"] in ("queued", "running")]
@@ -1548,17 +1547,60 @@ def save_pack(name, cfg, create=False):
     return name
 
 
+AUDIO_EXT = (".wav", ".mp3", ".ogg", ".oga", ".opus", ".flac", ".m4a", ".aac", ".webm")
+
+
+def pack_upload(name, kind, up):
+    """A file picked on the pack's settings page: the voice reference clip (any common audio,
+    stored as voice-reference.wav, first 30 s) or your own art for the model. Saved next to
+    charpack.yaml; returns the name to put in the settings (makepack resolves it there)."""
+    d = os.path.join(OUT, name)
+    if not os.path.isfile(os.path.join(d, "charpack.yaml")):
+        raise BadRequest("no such pack")
+    if not isinstance(up, dict) or "data" not in up:
+        raise BadRequest("bad upload")
+    ext = os.path.splitext(str(up.get("filename", "")).lower())[1]
+    if kind == "art":
+        if ext not in IMAGE_EXT:
+            raise BadRequest(f"{up.get('filename')}: use a png, jpg or webp image")
+        for old in IMAGE_EXT:   # one art file per pack
+            if os.path.exists(os.path.join(d, "art" + old)):
+                os.remove(os.path.join(d, "art" + old))
+        _save_upload(up, d, "art")
+        return {"value": "art" + ext}
+    if kind != "voice":
+        raise BadRequest("unknown upload")
+    if ext not in AUDIO_EXT:
+        raise BadRequest(f"{up.get('filename')}: use a wav, mp3, ogg, flac or m4a recording")
+    raw = os.path.join(d, ".voice-upload" + ext)
+    with open(raw, "wb") as f:
+        f.write(base64.b64decode(str(up["data"]).split(",", 1)[-1]))
+    dst = os.path.join(d, "voice-reference.wav")
+    try:
+        r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", raw, "-t", "30", "-ac", "1", "-c:a", "pcm_s16le",
+                            dst + ".tmp.wav"], capture_output=True, text=True, timeout=120)
+        if r.returncode != 0:
+            raise BadRequest("that file couldn't be read as audio")
+        os.replace(dst + ".tmp.wav", dst)
+    finally:
+        for p in (raw, dst + ".tmp.wav"):
+            if os.path.exists(p):
+                os.remove(p)
+    return {"value": "voice-reference.wav"}
+
+
 def zip_pack(name):
     d = os.path.join(OUT, slug(name), "pack")
     if not os.path.isdir(d):
         raise BadRequest("nothing built yet")
     buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        for root, _, fs in os.walk(d):
-            for f in sorted(fs):
-                if not f.startswith("."):
-                    full = os.path.join(root, f)
-                    z.write(full, os.path.join(slug(name), os.path.relpath(full, d)))
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:   # pack/ plus the clips beside it
+        for src, sub in ((d, ""), (makepack.anim_dir(slug(name)), "voice-animations")):
+            for root, _, fs in os.walk(src):
+                for f in sorted(fs):
+                    if not f.startswith("."):
+                        full = os.path.join(root, f)
+                        z.write(full, os.path.join(slug(name), sub, os.path.relpath(full, src)))
     return buf.getvalue()
 
 
@@ -1979,6 +2021,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             os.replace(p + ".tmp", p)
             self.server.jobs.publish({"type": "story", "name": slug(m.group(1))})
             return self.send(200, {"ok": True})
+        m = re.fullmatch(r"/api/pack/([\w-]+)/upload", path)
+        if m:   # {kind: voice|art, file: {filename, data}}
+            name = slug(m.group(1))
+            if self.server.jobs.busy(name):
+                raise BadRequest("this pack is building; wait for the job to finish before changing it")
+            return self.send(200, pack_upload(name, _s(body, "kind"), body.get("file")))
         m = re.fullmatch(r"/api/pack/([\w-]+)", path)
         if m:   # save a pack's settings: {config, create}
             name = slug(m.group(1))

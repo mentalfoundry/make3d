@@ -835,18 +835,20 @@ async function folderPage(path) {
   $("#out").innerHTML = await outputsHtml(path);
 }
 
-// The avatar's body clips (makevrm writes them to voice-animations/): what goes where in Open WebUI
+// The avatar's body clips in voice-animations/ (makevrm's hand-keyed set, plus a character
+// pack's text-to-motion clips): what goes where in Open WebUI, from openwebui.json there
 async function voiceAnimations(path) {
   const box = $("#vrm-anims");
-  const gestures = await fetch(outUrl(`${path}/voice-animations/gestures.json`)).then(r => r.ok ? r.json() : null).catch(() => null);
+  const m = await fetch(outUrl(`${path}/voice-animations/openwebui.json`)).then(r => r.ok ? r.json() : null).catch(() => null);
   if (!box) return;
-  if (!gestures) { box.innerHTML = `<p class="small muted" style="margin:0">No body animations yet: <b>Remake voice avatar</b> adds idle, listening and speaking clips and gestures.</p>`; return; }
-  const link = n => `<a href="${outUrl(`${path}/voice-animations/${n}.vrma`)}?dl=1" download>${esc(n)}.vrma</a>`;
-  box.innerHTML = `<details class="vrm-anims"><summary class="small">Body animations: idle, listening, speaking and ${Object.keys(gestures).length} gestures</summary>
-    <p class="small muted">Without these, Open WebUI plays the same idle in every state. Under Voice avatar, upload each state's clip, then add each gesture with its name and description: the chat model reads the description to decide when to play it.</p>
-    <p class="small"><b>States:</b> ${["idle", "listening", "speaking"].map(n => `${n}: ${link(n)}`).join(" · ")}</p>
-    <table class="models"><thead><tr><th>Gesture name</th><th>File</th><th>Description</th><th></th></tr></thead><tbody>${Object.entries(gestures).map(([n, d]) =>
-      `<tr><td><code>${esc(n)}</code></td><td class="small">${link(n)}</td><td class="small muted">${esc(d)}</td><td><button class="ghost small" type="button" data-copy="${esc(d)}">Copy</button></td></tr>`).join("")}</tbody></table></details>`;
+  if (!m) { box.innerHTML = `<p class="small muted" style="margin:0">No body animations yet: <b>Remake voice avatar</b> adds idle, listening and speaking clips and gestures.</p>`; return; }
+  const link = f => `<a href="${outUrl(`${path}/voice-animations/${f}`)}?dl=1" download>${esc(f)}</a>`;
+  const gs = m.gestures || [];
+  box.innerHTML = `<details class="vrm-anims"><summary class="small">Body animations: ${Object.keys(m.states || {}).join(", ")} and ${gs.length} gestures</summary>
+    <p class="small muted">Without these, Open WebUI plays the same idle in every state. Under Voice avatar, upload each state's clip, then add each gesture with its name and description: the chat model reads the description to decide when to play it.${m.pack ? ` Includes this character pack's clips (<a href="#pack/${encodeURIComponent(path)}">Characters</a>).` : ""}</p>
+    <p class="small"><b>States:</b> ${Object.entries(m.states || {}).map(([s, f]) => `${esc(s)}: ${link(f)}`).join(" · ")}</p>
+    <table class="models"><thead><tr><th>Gesture name</th><th>File</th><th>Description</th><th></th></tr></thead><tbody>${gs.map(g =>
+      `<tr><td><code>${esc(g.name)}</code></td><td class="small">${link(g.file)}</td><td class="small muted">${esc(g.description)}</td><td><button class="ghost small" type="button" data-copy="${esc(g.description)}">Copy</button></td></tr>`).join("")}</tbody></table></details>`;
   box.querySelectorAll("[data-copy]").forEach(b => b.onclick = async () => {
     try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = "Copied"; } catch { b.textContent = "Copy failed"; }
     setTimeout(() => { b.textContent = "Copy"; }, 1500);

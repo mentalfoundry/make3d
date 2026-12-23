@@ -13,7 +13,7 @@ Examples:
   makevrma "a person waves with the right hand" --id wave --seconds 3
   makevrma "a person stands relaxed, shifting weight" --id idle_sway --seconds 8 --loop
   makevrma "a person nods twice" --id nod --preview knight      # + contact sheet on knight.vrm
-  makevrma --batch clips.json --out-dir out/mira/pack/animations # many clips, model loaded once
+  makevrma --batch clips.json --out-dir out/mira/voice-animations  # many clips, model loaded once
 
 clips.json: [{"id": "wave", "prompt": "...", "seconds": 3, "loop": false, "seed": 1}, ...]
 
