@@ -75,7 +75,8 @@ say "venv: installing packages"
 mkdir -p "$ROOT/models"
 mp="https://storage.googleapis.com/mediapipe-models"
 for m in "pose_landmarker/pose_landmarker_heavy/float16/latest/pose_landmarker_heavy.task" \
-         "hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task"; do
+         "hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task" \
+         "face_landmarker/face_landmarker/float16/1/face_landmarker.task"; do
     f="$ROOT/models/$(basename "$m")"
     [ -s "$f" ] || { say "model: $(basename "$m")"; curl -fL --progress-bar -o "$f" "$mp/$m"; }
 done
@@ -136,6 +137,8 @@ ln -sfn "$ROOT/bin/art3d" "$HOME/.local/bin/art3d"
 ln -sfn "$ROOT/bin/makevideo" "$HOME/.local/bin/makevideo"
 ln -sfn "$ROOT/bin/makesound" "$HOME/.local/bin/makesound"
 ln -sfn "$ROOT/bin/makevrm" "$HOME/.local/bin/makevrm"
+ln -sfn "$ROOT/bin/makevrma" "$HOME/.local/bin/makevrma"
+ln -sfn "$ROOT/bin/makepack" "$HOME/.local/bin/makepack"
 ln -sfn "$ROOT/bin/storyboard" "$HOME/.local/bin/storyboard"
 ln -sfn "$ROOT/bin/portal" "$HOME/.local/bin/portal"
 ln -sfn "$ROOT/bin/charlora" "$HOME/.local/bin/charlora"

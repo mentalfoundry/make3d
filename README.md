@@ -760,8 +760,16 @@ VRM 1.0 apps, but only Open WebUI's checks have been run on it.
   the rigger found. It's bound to the VRM `aa` expression, which Open WebUI drives from
   the speech volume. Helmets and masks move with the jaw too. `--no-mouth` leaves it out,
   and Open WebUI then moves the body to the speech instead.
-- **No blinking or eye movement.** The meshes have no eyelids or eye bones, so Open
-  WebUI says "This avatar has no blink expressions"; that's expected.
+- **Face expressions.** The face is one painted surface, so expressions are smooth
+  deformations placed with MediaPipe's face landmarker on a close-up render (eyelids, brows,
+  lip corners; falls back to the rigger's body landmarks): `blink`, `blinkLeft`, `blinkRight`,
+  moods `happy`, `angry`, `sad`, `relaxed`, `surprised` (Utsuwa's mood face and the LLM's
+  emotion flashes), and mouth shapes `aa`, `ih`, `ou`, `ee`, `oh` (lip sync). Glasses or a
+  mask that are part of the head mesh bend with the brows. `--no-expressions` keeps only the
+  jaw. Check them with `tools/vrma_preview.py <name> --expressions -o faces.png`.
+- **Feet on the floor.** The avatar stands at y = 0 with its hips over the origin, as VRM
+  apps expect (animation hip movement is scaled by the rest hip height).
+- **No eye movement.** There are no eye bones, so gaze uses the head only.
 - `<name>-vrm.png` shows the T-pose and the face with the mouth closed and open
   (as far as Open WebUI opens it). Check the arms and the jaw there.
 - **Body animations.** Open WebUI has one built-in idle, which it plays in every state, so
@@ -780,6 +788,72 @@ VRM 1.0 apps, but only Open WebUI's checks have been run on it.
   comes out at 7–10 MiB.
 - The VRM licence fields say personal, non-commercial use by the author; edit them in a
   VRM editor if you'll share the avatar.
+
+## Animations from text: `makevrma`
+
+```sh
+makevrma "a person waves with the right hand" --id wave --seconds 3
+makevrma "a person stands relaxed, shifting weight" --id idle_sway --seconds 8 --loop
+makevrma "a person nods twice" --id nod --preview knight     # + contact sheet on knight.vrm
+makevrma --batch clips.json --out-dir out/mira/pack/animations
+```
+
+Text → VRM animation (`.vrma`, VRMA 1.0) for any VRM avatar: Utsuwa emotes and idles, Open
+WebUI voice-avatar states and gestures, and other three-vrm apps. The motion comes from NVIDIA
+**Kimodo** (SOMA RP v1.1, NVIDIA Open Model License, commercial use allowed) running through
+[kimodo.cpp](https://github.com/localai-org/kimodo.cpp) on Vulkan; `makevrma` maps its
+30-joint skeleton onto the VRM humanoid bones and writes the file itself.
+
+- **Prompts:** plain physical wording works best, "a person ...". At most 10 s per clip
+  (30 fps). About 10-20 s per clip here, plus ~5 s to load the models once per run.
+- **Loops:** `--loop` (idles) generates a little extra and blends it into the start, so the
+  last frame flows into the first.
+- **In place:** walking and drifting are removed (the hips keep their height) and the clip
+  starts facing forward. `--keep-root` keeps the travel.
+- **Hands:** Kimodo doesn't move fingers, so the clips hold a relaxed curl (`--no-fingers`
+  leaves them flat).
+- **Ids** start with a letter, then a-z, 0-9, `_` (fits both Open WebUI gesture names and
+  Utsuwa action ids). Each clip also gets `<id>.json` with its prompt, seed and settings;
+  another `--seed` gives a different take.
+- **Preview:** `--preview <model or .vrm>` (or `tools/vrma_preview.py VRM clips... -o out.png`)
+  plays the clips on an avatar with three-vrm in headless Firefox and saves a contact sheet.
+- `tools/vrma.py` (used by `makevrm`) still makes the hand-keyed voice-call clips; `makevrma`
+  is for anything you can describe.
+
+**Setup** (once; needs a compiler, which runs in a toolbox so the system stays clean):
+
+```sh
+toolbox create -y kimodo
+toolbox run -c kimodo sudo dnf install -y gcc-c++ cmake ninja-build vulkan-headers \
+    vulkan-loader-devel glslc spirv-headers-devel python3-huggingface-hub
+git clone --recursive https://github.com/localai-org/kimodo.cpp ~/apps/kimodo.cpp
+cd ~/apps/kimodo.cpp
+toolbox run -c kimodo sh -c 'cmake --preset release && cmake --build --preset release'
+toolbox run -c kimodo scripts/download_gguf_weights.sh --output "$PWD" --model soma-rp-v1.1
+```
+
+That's ~8.7 GB of weights (1.1 GB motion model, 7.6 GB Q8 Llama-3 text encoder). The built
+`kmd-generate` runs on the host; set `KIMODO_DIR` if it lives elsewhere.
+
+## Character packs: `makepack`
+
+```sh
+makepack --init mira          # out/mira/charpack.yaml from templates/charpack.yaml; edit it
+makepack mira                 # build out/mira/pack/
+makepack mira --only animations,previews    # redo parts
+```
+
+One YAML file describes a companion; `makepack` builds everything a VRM app can use with it:
+the avatar (`make3d`/`art3d` → `makevrm` with expressions), extra outfits ("looks": Flux
+redraws the concept picture in the new clothes, `make3d` rebuilds it), animations
+(`makevrma`: idles, thinking, speaking, emotes with the names and descriptions the chat model
+picks them by), backgrounds (`makeimage`), a voice sample (your clip, or MOSS-TTS from a
+description), the persona text, previews, and a `README.md` with upload steps for **Utsuwa**
+and **Open WebUI** voice calls (`utsuwa.json`, `openwebui.json` hold the same settings as data).
+
+Parts: `model, vrm, looks, animations, backgrounds, voice, persona, previews`. An existing
+model is kept unless `--rebuild-model`; looks likewise with `--rebuild-looks`. A full pack
+with one look takes about 15-20 minutes, mostly the two 3D models.
 
 ## Music and sound effects: `makesound`
 
@@ -982,7 +1056,11 @@ If the service should keep running while you're logged out, run
 | `gameready.py` | Blender | Scale, voxel rebuild, decimate, xatlas UVs, texture transfer, export |
 | `rig.py` | Blender | Skeleton, finger detection, skin weights, export |
 | `makevrm.py` | system Python | Rigged model → Open WebUI voice avatar (the `makevrm` command) |
-| `vrm_export.py` | Blender | T-pose rest, jaw shape key, VRM 1.0 humanoid and expressions, check render |
+| `vrm_export.py` | Blender | T-pose rest, feet on the floor, face expressions, VRM 1.0 humanoid, check render |
+| `face_landmarks.py` | venv | MediaPipe face landmarker on a close-up render (eyelids, brows, lips) |
+| `makevrma.py` | system Python | Text → `.vrma` via Kimodo (the `makevrma` command) |
+| `vrma_preview.py` | system Python + Firefox | Plays `.vrma` / expressions on a VRM with three-vrm, contact sheet |
+| `makepack.py` | system Python | Character pack from `charpack.yaml` (the `makepack` command) |
 | `detect_joints.py` | `~/3d/venv` | MediaPipe body/hand joints on an image |
 | `xatlas_unwrap.py` | `~/3d/venv` | Overlap-free UV unwrap |
 | `preview.py` | Blender | 4-view turnaround render |

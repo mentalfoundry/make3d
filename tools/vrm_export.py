@@ -16,7 +16,7 @@ Usage:
       --python ~/3d/tools/vrm_export.py -- MODEL_DIR [--name NAME] [--out FILE.vrm]
       [--mouth 1.0] [--no-mouth] [--author NAME]
 """
-import argparse, json, math, os, struct, sys, time
+import argparse, json, math, os, struct, subprocess, sys, time
 import bpy
 import numpy as np
 from mathutils import Matrix, Vector
@@ -29,6 +29,8 @@ ap.add_argument("--name")
 ap.add_argument("--out")
 ap.add_argument("--mouth", type=float, default=1.0, help="how far the jaw opens (1 = about 18 degrees)")
 ap.add_argument("--no-mouth", action="store_true")
+ap.add_argument("--no-expressions", action="store_true",
+                help="only the jaw (aa); no blink, mood or extra mouth shapes")
 ap.add_argument("--author", default="make3d")
 a = ap.parse_args(argv)
 mdir = os.path.abspath(a.model_dir)
@@ -86,6 +88,54 @@ lo, hi = V.min(0), V.max(0)
 height = hi[2] - lo[2]
 log(f"opened {name}: {len(V):,} vertices, {len(bones)} bones, {height:.2f} m tall")
 
+VENV_PY = os.path.expanduser("~/3d/venv/bin/python")
+
+
+def face_closeup_landmarks(cx, cz, size):
+    """Render the face head-on (orthographic, `size` metres square around x=cx, z=cz) and run
+    MediaPipe's face landmarker on it. Returns {name: (x, z)} in world metres, or None."""
+    scene = bpy.context.scene
+    scene.render.engine = "BLENDER_EEVEE"
+    scene.view_settings.view_transform = "Standard"
+    scene.render.resolution_x = scene.render.resolution_y = 768
+    scene.render.film_transparent = False
+    w = bpy.data.worlds.new("fl-w"); w.use_nodes = True
+    w.node_tree.nodes["Background"].inputs[0].default_value = (0.5, 0.5, 0.52, 1)
+    scene.world = w
+    temp = []
+    for rot, energy in (((60, 0, 0), 3.0), ((70, 0, 40), 1.2), ((70, 0, -40), 1.2)):
+        sun = bpy.data.objects.new("fl-sun", bpy.data.lights.new("fl-sun", "SUN"))
+        sun.data.energy = energy
+        sun.rotation_euler = [math.radians(v) for v in rot]
+        scene.collection.objects.link(sun); temp.append(sun)
+    cam = bpy.data.objects.new("fl-cam", bpy.data.cameras.new("fl-cam"))
+    cam.data.type = "ORTHO"; cam.data.ortho_scale = size
+    cam.rotation_euler = (math.radians(90), 0, 0)
+    cam.location = (cx, lo[1] - 5 * height, cz)
+    scene.collection.objects.link(cam); temp.append(cam)
+    scene.camera = cam
+    png = out_vrm + ".face.png"
+    scene.render.filepath = png
+    try:
+        bpy.ops.render.render(write_still=True)
+        r = subprocess.run([VENV_PY, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "face_landmarks.py"), png], capture_output=True, text=True, timeout=120)
+        res = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {"ok": False, "error": r.stderr[-300:]}
+    except Exception as e:   # no venv / MediaPipe: fall back to the body landmarks
+        res = {"ok": False, "error": str(e)}
+    finally:
+        for o in temp:
+            bpy.data.objects.remove(o, do_unlink=True)
+        if os.path.exists(png) and not os.environ.get("VRM_KEEP_FACE_PNG"):
+            os.remove(png)
+    if not res.get("ok"):
+        log(f"face landmarker: {res.get('error')}; using the body landmarks for expressions")
+        return None
+    pts = {k: (cx + (u - 0.5) * size, cz + (0.5 - v) * size) for k, (u, v) in res["points"].items()}
+    log("face landmarker found eyes, brows and lips on a close-up render")
+    return pts
+
+
 # --------------------------------------------- face landmarks (before posing)
 # The rigger rendered the un-posed mesh from the front with an orthographic camera framed on
 # its bounds and saved where MediaPipe found the face; recover the same framing here.
@@ -124,11 +174,14 @@ if not a.no_mouth:
             band = (np.abs(V[:, 0] - mx) < abs(lx - rx) * 0.6) & (V[:, 2] > mz - d) & (V[:, 2] < ez + 0.5 * d)
             back_y = np.percentile(V[band, 1], 98) if band.sum() > 10 else mouth.y + 3 * d
             face = {"mouth": mouth, "d": d, "eye_z": ez,
+                    "eyes": [xz("l_eye"), xz("r_eye")], "corners": [xz("mouth_l"), xz("mouth_r")],
                     "mouth_half": abs(xz("mouth_l")[0] - xz("mouth_r")[0]) / 2,
                     "jaw_half": abs(lx - rx) / 2,
                     "pivot": Vector((mx, mouth.y + 0.55 * max(back_y - mouth.y, 2 * d), mz + 0.4 * d))}
             log(f"mouth at {mouth.x:+.3f}, {mouth.y:+.3f}, {mouth.z:.3f} m "
                 f"(eyes {d * 100:.1f} cm above it)")
+            if not a.no_expressions:
+                face["fl"] = face_closeup_landmarks(mx, mz + 0.5 * d, 4.4 * d)
 
 # ------------------------------------------------------------------ T-pose
 select_only(rig)
@@ -179,6 +232,140 @@ if body.modifiers[0] != mod:   # keep the armature modifier first, as it was
     select_only(body)
     bpy.ops.object.modifier_move_to_index(modifier=mod.name, index=0)
 
+# ------------------------------------------------------------ face expressions
+# make3d faces are one painted surface (no eyelid or lip geometry), so each expression is a
+# smooth deformation of regions placed from the landmarks: squashing the eye area closes
+# the painted eye, lifting the mouth corners smiles. Deformations blend linearly, which
+# suits players that mix moods at 30-80 % (Utsuwa) with lip sync and blinking.
+EXPRESSION_KEYS = ["blink", "blinkLeft", "blinkRight", "happy", "angry", "sad", "relaxed", "surprised",
+                   "oh", "ou", "ee", "ih"]
+
+
+def face_geometry(face):
+    """Eyes, brows and mouth as world (x, z) points: from the face landmarker's close-up when it
+    found the face, else estimated from the rigger's body landmarks (eye centres, mouth corners)."""
+    fl = face.get("fl")
+    if fl:
+        P = lambda k: fl[k]
+        eyes = []
+        for s in ("l", "r"):
+            o, i, u, lw = P(f"{s}_eye_outer"), P(f"{s}_eye_inner"), P(f"{s}_eye_upper"), P(f"{s}_eye_lower")
+            eyes.append({"c": ((o[0] + i[0]) / 2, (u[1] + lw[1]) / 2), "w": abs(o[0] - i[0]),
+                         "h": max(abs(u[1] - lw[1]), 0.15 * abs(o[0] - i[0])), "lower": lw[1]})
+        brows = [[P(f"{s}_brow_outer"), P(f"{s}_brow_mid"), P(f"{s}_brow_inner")] for s in ("l", "r")]
+        corners = [P("mouth_l"), P("mouth_r")]
+        up, dn = P("lip_upper_in"), P("lip_lower_in")
+        mouth_c = ((up[0] + dn[0]) / 2, (up[1] + dn[1]) / 2)
+    else:
+        (elx, elz), (erx, erz) = face["eyes"]
+        ipd = max(abs(elx - erx), 0.4 * face["d"])
+        eyes = [{"c": (ex, ez), "w": 0.45 * ipd, "h": 0.16 * ipd, "lower": ez - 0.08 * ipd}
+                for ex, ez in ((elx, elz), (erx, erz))]
+        mid = (elx + erx) / 2
+        brows = [[(ex + 0.3 * ipd * (1 if ex > mid else -1), ez + 0.33 * ipd), (ex, ez + 0.38 * ipd),
+                  (ex - 0.25 * ipd * (1 if ex > mid else -1), ez + 0.36 * ipd)] for ex, ez in ((elx, elz), (erx, erz))]
+        corners = list(face["corners"])
+        mouth_c = ((corners[0][0] + corners[1][0]) / 2, (corners[0][1] + corners[1][1]) / 2)
+    # the face is symmetric: level the mouth corners and centre them on the mouth
+    cz = (corners[0][1] + corners[1][1]) / 2
+    half = max(abs(corners[0][0] - corners[1][0]) / 2, 0.15 * abs(eyes[0]["c"][0] - eyes[1]["c"][0]))
+    corners = [(mouth_c[0] + half, cz), (mouth_c[0] - half, cz)]
+    return {"eyes": eyes, "brows": brows, "corners": corners, "mouth_c": mouth_c, "half": half,
+            "mid_x": (eyes[0]["c"][0] + eyes[1]["c"][0]) / 2,
+            "ipd": abs(eyes[0]["c"][0] - eyes[1]["c"][0]), "source": "face" if fl else "body"}
+
+
+def make_expressions(body, V, jaw, face, head_w):
+    x, y, z = V[:, 0], V[:, 1], V[:, 2]
+    m, d = face["mouth"], face["d"]
+    G = face_geometry(face)
+    ipd, mid_x = max(G["ipd"], 0.4 * d), G["mid_x"]
+    # front of the face only (-Y is forward): eyes sit a little behind the mouth surface
+    front = 1 - smoothstep(m.y + 0.9 * d, m.y + 1.6 * d, y)
+    gate = front * (smoothstep(0.25, 0.7, head_w) if head_w is not None else 1)
+
+    def blob(cx, cz, rx, rz, inner=0.55):
+        r = np.sqrt(((x - cx) / rx) ** 2 + ((z - cz) / rz) ** 2)
+        return (1 - smoothstep(inner, 1.0, r)) * gate
+
+    def eye_mask(e, grow=1.0):
+        # from just under the lower lid up to (not including) the brow
+        ex, ez = e["c"]
+        return blob(ex, ez + 0.25 * e["h"], 0.75 * e["w"] * grow, max(1.6 * e["h"], 0.33 * e["w"]) * grow)
+
+    def close_eye(k, amount):
+        e = G["eyes"][k]
+        line = e["lower"] + 0.2 * e["h"]          # the lids meet just above the lower lid
+        D = np.zeros_like(V)
+        D[:, 2] = eye_mask(e) * (line - z) * 0.92 * amount
+        return D
+
+    def widen_eye(k, amount):
+        e = G["eyes"][k]
+        D = np.zeros_like(V)
+        D[:, 2] = eye_mask(e, 1.15) * (z - e["c"][1]) * 0.35 * amount
+        return D
+
+    def brows(lift_inner, lift_outer, squeeze=0.0):
+        D = np.zeros_like(V)
+        for pts in G["brows"]:
+            for (bx, bz), lift in zip(pts, (lift_outer, (lift_inner + lift_outer) / 2, lift_inner)):
+                w = blob(bx, bz, 0.28 * ipd, 0.16 * ipd, inner=0.3)
+                D[:, 2] += w * d * lift
+            ix = pts[2][0]
+            D[:, 0] += blob(ix, pts[2][1], 0.25 * ipd, 0.16 * ipd, inner=0.3) * d * squeeze * np.sign(mid_x - ix)
+        return D
+
+    half = G["half"]
+    rc = max(0.7 * half, 0.15 * ipd)
+    mcx, mcz = G["mouth_c"]
+
+    def corners(up, out):
+        # Bend the whole lip line: lift grows with the square of the distance from the mouth's
+        # centre (a smooth curve, not two separate bumps), fading out past the corners.
+        D = np.zeros_like(V)
+        mouth = blob(mcx, mcz, half * 1.75, 0.55 * d, inner=0.45)
+        t = np.clip(np.abs(x - mcx) / half, 0, 1.4)
+        D[:, 2] += mouth * d * up * t ** 2
+        D[:, 0] += mouth * d * out * np.sign(x - mcx) * np.clip(t, 0, 1)
+        return D
+
+    def pucker(amount):
+        D = np.zeros_like(V)
+        lips = blob(mcx, mcz, half * 1.5, 0.45 * d, inner=0.35)
+        D[:, 0] += lips * (mcx - x) * 0.45 * amount             # pull the corners in
+        D[:, 1] += -lips * d * 0.12 * amount                     # push the lips forward
+        return D
+
+    def cheeks(up):
+        D = np.zeros_like(V)
+        for e in G["eyes"]:
+            ex, ez = e["c"]
+            D[:, 2] += blob(ex, ez - 0.5 * ipd, 0.38 * ipd, 0.3 * ipd, inner=0.3) * d * up
+        return D
+
+    both_closed = close_eye(0, 1) + close_eye(1, 1)
+    shapes = {
+        "blink": both_closed,
+        "blinkLeft": close_eye(0, 1),
+        "blinkRight": close_eye(1, 1),
+        "happy": corners(0.17, 0.07) + cheeks(0.07) + 0.3 * both_closed,
+        "angry": brows(-0.15, 0.03, squeeze=0.05) + corners(-0.08, 0) + 0.25 * both_closed,
+        "sad": brows(0.15, -0.05) + corners(-0.12, -0.02) + 0.15 * both_closed,
+        "relaxed": corners(0.07, 0.03) + 0.45 * both_closed,
+        "surprised": brows(0.17, 0.12) + widen_eye(0, 1) + widen_eye(1, 1) + 0.35 * jaw,
+        "oh": 0.65 * jaw + pucker(0.45),
+        "ou": 0.3 * jaw + pucker(0.85),
+        "ee": 0.2 * jaw + corners(0.03, 0.12),
+        "ih": 0.35 * jaw + corners(0.01, 0.06),
+    }
+    for name_, D in shapes.items():
+        sk = body.shape_key_add(name=name_, from_mix=False)
+        sk.data.foreach_set("co", (V + D).ravel())
+    moved = {k: int((np.linalg.norm(D, axis=1) > 0.0005).sum()) for k, D in shapes.items()}
+    log(f"expression shape keys ({G['source']} landmarks): " + ", ".join(f"{k} {v:,}" for k, v in moved.items()))
+
+
 # ------------------------------------------------------------------ mouth
 if face:
     V = np.array([v.co[:] for v in body.data.vertices])   # head verts don't move in the T-pose
@@ -222,6 +409,23 @@ if face:
         sk.data.foreach_set("co", newco.ravel())
         drop = (V[:, 2] - newco[:, 2]).max()
         log(f"jaw-drop shape key: {moved:,} vertices, chin drops up to {drop * 100:.1f} cm")
+        if not a.no_expressions:
+            make_expressions(body, V, newco - V, face, hw if head_g else None)
+
+# ------------------------------------------------------------ stand on the floor
+# VRM apps put y = 0 on the floor and scale animation hip movement by the rest hips height,
+# so the feet must touch 0 and the hips sit over the origin (make3d centres the mesh).
+deps = bpy.context.evaluated_depsgraph_get()
+ev = body.evaluated_get(deps)
+mw = body.matrix_world
+low = min((mw @ v.co).z for v in ev.data.vertices)
+hips_w = rig.matrix_world @ rig.data.bones["Hips"].head_local
+shift = Vector((-hips_w.x, -hips_w.y, -low))
+for o in {rig, body}:
+    if o.parent is None or o.parent not in (rig, body):
+        o.location += shift
+bpy.context.view_layer.update()
+log(f"moved onto the floor: {tuple(round(c, 3) for c in shift)}")
 
 # ------------------------------------------------------------------ export GLB
 tmp_glb = out_vrm + ".tmp.glb"
@@ -289,13 +493,26 @@ vrm = {
 if face:
     mesh_node = next(i for i, n in enumerate(gl["nodes"]) if "mesh" in n
                      and "aa" in (gl["meshes"][n["mesh"]].get("extras", {}).get("targetNames") or []))
-    target = gl["meshes"][gl["nodes"][mesh_node]["mesh"]]["extras"]["targetNames"].index("aa")
-    # Open WebUI drives "aa" from the speech level; other players use the other vowels too,
-    # so they get the same jaw opened by different amounts.
-    vrm["expressions"] = {"preset": {
-        v: {"morphTargetBinds": [{"node": mesh_node, "index": target, "weight": wt}], "isBinary": False,
-            "overrideBlink": "none", "overrideLookAt": "none", "overrideMouth": "none"}
-        for v, wt in (("aa", 1.0), ("oh", 0.75), ("ou", 0.45), ("ee", 0.35), ("ih", 0.3))}}
+    names = gl["meshes"][gl["nodes"][mesh_node]["mesh"]]["extras"]["targetNames"]
+
+    def expr(binds, **over):
+        e = {"morphTargetBinds": [{"node": mesh_node, "index": names.index(k), "weight": w} for k, w in binds],
+             "isBinary": False, "overrideBlink": "none", "overrideLookAt": "none", "overrideMouth": "none"}
+        e.update(over)
+        return e
+
+    if all(k in names for k in EXPRESSION_KEYS):
+        preset = {"aa": expr([("aa", 1.0)])}
+        for k in ("oh", "ou", "ee", "ih", "blink", "blinkLeft", "blinkRight"):
+            preset[k] = expr([(k, 1.0)])
+        # moods already narrow the eyes, so a full blink on top would push the lids too far
+        for k in ("happy", "angry", "sad", "relaxed", "surprised"):
+            preset[k] = expr([(k, 1.0)], overrideBlink="blend")
+    else:
+        # jaw only: other vowels get the same jaw opened by different amounts
+        preset = {v: expr([("aa", wt)]) for v, wt in
+                  (("aa", 1.0), ("oh", 0.75), ("ou", 0.45), ("ee", 0.35), ("ih", 0.3))}
+    vrm["expressions"] = {"preset": preset}
 gl.setdefault("extensionsUsed", [])
 if "VRMC_vrm" not in gl["extensionsUsed"]:
     gl["extensionsUsed"].append("VRMC_vrm")
@@ -345,7 +562,8 @@ renders = []
 def shot(path, center, size, res):
     scene.render.resolution_x = scene.render.resolution_y = res
     cam.data.ortho_scale = size
-    cam.location = (center[0], lo[1] - 5 * height, center[1])
+    # centres are in the mesh's own coordinates, from before it was moved onto the floor
+    cam.location = (center[0] + shift.x, lo[1] - 5 * height, center[1] + shift.z)
     scene.render.filepath = path
     bpy.ops.render.render(write_still=True)
     renders.append(path)

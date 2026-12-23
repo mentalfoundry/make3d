@@ -1,0 +1,99 @@
+# Character pack: everything a VRM companion needs, generated from text.
+# Target apps: Utsuwa (docs.utsuwa.ai) and Open WebUI voice calls.
+#
+#   makepack --init mira     # copies this file to out/mira/charpack.yaml
+#   makepack mira            # builds out/mira/pack/ (see README there for upload steps)
+#   makepack mira --only animations    # redo one part
+#
+# Utsuwa facts this follows (checked 2026-12-23):
+#   - The only required file is one .vrm (VRM 0.x or 1.0, textures embedded).
+#   - Expressions ("face layers") live INSIDE the .vrm as VRM expressions, not as separate
+#     images. Utsuwa stacks them: manual > emote/tap > LLM flash > mood > lip sync.
+#   - .vrma clips: max 25 MB and 60 s, name max 60 chars, description max 300 chars.
+#     The LLM sees each enabled clip's id + description and picks at most one per reply.
+#   - Voice is a global app setting in Utsuwa, not per character.
+# Open WebUI 0.14: voice avatar .vrm (25 MiB), states idle/listening/speaking, up to 16
+# gestures (name ^[a-z][a-z0-9_]{0,47}$, description up to 500 chars), .vrma up to 10 MiB.
+
+character:
+  name: Mira                      # also the folder name (lower case) in ~/3d/out
+  # Free text: how they speak, behave and see the world. {{char}} and {{user}} work in Utsuwa.
+  personality: >
+    Warm, curious and a little teasing. Speaks in short, natural sentences.
+  # Optional. Replaces Utsuwa's default framing; memory, mood and reply format are still
+  # added after it. Leave "no emojis" rules out if you use emoji reactions in Open WebUI calls.
+  system_prompt: ""
+  app_mode: companion             # companion | dating_sim
+  author: make3d                  # stored in the VRM's metadata
+
+voice:
+  reference_wav: ""               # your own 10-20 s clip; empty = make a sample from the description
+  description: "a warm, friendly young woman, natural and conversational"
+  sample_text: ""                 # what the sample says (default: a short greeting)
+
+model:
+  source: prompt                  # prompt | art (your own picture, via art3d) | existing (out/<name>)
+  prompt: >
+    young woman, short silver bob, oversized green hoodie, black leggings, white sneakers
+  build: a-pose-female            # pose template: a-pose-male/female/stocky, t-pose-male/female
+  style: ""                       # optional: anime, realistic, cartoon, painted, or describe one
+  image: ""                       # for source: art
+  name: ""                        # for source: existing (defaults to character name)
+  seed: null
+
+# Expressions baked into the .vrm (VRM 1.0 preset names; Utsuwa also maps VRM 0.x names).
+# make3d faces are painted onto the mesh, so these are smooth deformations placed with
+# MediaPipe face landmarks: blink squashes the eye area, happy curves the lip line up, etc.
+# Glasses or a mask that are part of the face mesh bend with the brows.
+expressions:
+  enabled: true                   # false = jaw only (aa), no blink or moods
+  # always made when enabled:
+  #   moods:   happy, angry, sad, relaxed, surprised
+  #   mouth:   aa, ih, ou, ee, oh
+  #   eyes:    blink, blinkLeft, blinkRight
+
+looks:                            # extra outfits: Flux redraws the concept picture in the new
+  - id: summer                    # outfit, make3d rebuilds it. Utsuwa warns if the height
+    prompt: "a white summer dress and sandals"   # differs by more than 20 %.
+
+# Animations (.vrma) via makevrma (NVIDIA Kimodo SOMA, text-to-motion on this GPU).
+# Prompts: plain physical wording, "a person ...". Max 10 s each. Ids: a letter, then a-z 0-9 _.
+animations:
+  idles:                          # Utsuwa cycles these; Open WebUI uses the first as "idle".
+    - { id: idle_sway,    seconds: 8, prompt: "a person stands relaxed, shifting weight gently from foot to foot" }
+    - { id: idle_stretch, seconds: 8, prompt: "a person stands and slowly stretches both arms above the head, then relaxes" }
+    - { id: idle_look,    seconds: 8, prompt: "a person stands still and looks around slowly, left then right" }
+  thinking:                       # Utsuwa: loops until the reply starts. Open WebUI: "listening".
+    - { id: thinking,     seconds: 6, prompt: "a person stands with one hand on the chin, thinking" }
+  speaking:                       # Open WebUI only (Utsuwa's talking motion is built in)
+    - { id: talking,      seconds: 8, prompt: "a person stands and talks, gesturing gently with both hands" }
+  emotes:                         # one-off; the LLM picks by id + description
+    - id: wave
+      name: Wave
+      description: "Waves hello with the right hand. Use when greeting or saying goodbye."
+      seconds: 3
+      prompt: "a person waves with the right hand"
+    - id: laugh
+      name: Laugh
+      description: "Laughs, leaning back slightly. Use when something is funny."
+      seconds: 3
+      prompt: "a person laughs, leaning back and holding the stomach"
+    - id: shrug
+      name: Shrug
+      description: "Shrugs both shoulders. Use when unsure or when something doesn't matter."
+      seconds: 2
+      prompt: "a person shrugs both shoulders with palms up"
+    - id: cheer
+      name: Cheer
+      description: "Raises both fists in celebration. Use for good news or success."
+      seconds: 3
+      prompt: "a person raises both fists in the air in celebration"
+    - id: nod
+      name: Nod
+      description: "Nods in agreement."
+      seconds: 2
+      prompt: "a person nods the head twice"
+    # optional per clip: seed (different take), keep_root: true (keeps walking/travel)
+
+backgrounds:                      # makeimage (Flux); PNG
+  - { id: room, prompt: "cozy bedroom at dusk, warm lamp light, plants, no people" }

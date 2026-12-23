@@ -201,6 +201,17 @@ def generate_audio(prompt, model, duration=None, seed=42, lyrics=None, language=
     return base64.b64decode(b64)
 
 
+TTS_MODEL = os.environ.get("TTS_MODEL", "MOSS-TTS-Local")
+
+
+def speech(text, voice, model=None):
+    """Text to speech. `voice` is a free-text description for MOSS-TTS ("a warm, calm voice").
+    Returns audio bytes (WAV)."""
+    body = json.dumps({"model": model or TTS_MODEL, "input": text, "voice": voice,
+                       "response_format": "wav"}).encode()
+    return _post("audio/speech", body, "application/json", timeout=900)
+
+
 def chat(prompt, max_tokens=4000, temperature=0.7):
     """Ask the chat model a text question. Returns its text answer (thinking disabled)."""
     body = json.dumps({"model": CHAT_MODEL, "max_tokens": max_tokens, "temperature": temperature,
