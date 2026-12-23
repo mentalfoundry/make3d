@@ -41,6 +41,7 @@ def flux_loras():
     return [x["name"] for x in loras.installed_list()]
 from presets import PRESETS, DEFAULTS  # noqa: E402
 import styles  # noqa: E402
+import makepack  # noqa: E402  (character pack settings: parts, validation, template path)
 
 def chat_model(cfg):
     """The chat/vision model jobs use: the uncensored one when the setting is on."""
@@ -508,6 +509,29 @@ def build_job(tool, form, job_id):
         return "makeimage", args, f"Image: {prompt}", f"images/{name}"
     if tool == "charlora":
         return build_lora(form, args)
+    if tool == "makepack":   # build (parts of) a character pack from out/<name>/charpack.yaml
+        name = slug(_s(form, "name", required=True))
+        cfg = load_pack(name) if name else None
+        if cfg is None:
+            raise BadRequest("no such character pack")
+        errs = makepack.problems(cfg)
+        if errs:
+            raise BadRequest("; ".join(errs))
+        args.append(name)
+        only = _s(form, "only")
+        if only:
+            if any(p not in makepack.PARTS for p in only.split(",")):
+                raise BadRequest("unknown pack part")
+            args += ["--only", only]
+        clips = _s(form, "clips")
+        if clips:
+            if not re.fullmatch(r"[a-z][a-z0-9_]{0,47}(,[a-z][a-z0-9_]{0,47})*", clips):
+                raise BadRequest("clip ids look like wave or wave,nod")
+            args += ["--clips", clips]
+        flag("rebuild_model", "--rebuild-model")
+        flag("rebuild_looks", "--rebuild-looks")
+        what = f"{clips} (new take)" if clips else (only.replace(",", ", ") if only else "everything")
+        return "makepack", args, f"Character pack: {name}: {what}", name
     raise BadRequest("unknown tool")
 
 
@@ -683,7 +707,9 @@ DEFAULT_SECS = {"makeimage": 35, "makeimage:edit": 65, "makeimage:lora": 40, "ma
                 "storyboard:render:draft": 600, "storyboard:join": 20, "storyboard:join:draft": 15,
                 "make2d:new": 35, "make2d:sprites": 90, "make2d:portrait": 420, "make2d:pack": 20,
                 "charlora:dataset": 1500, "charlora:caption": 150, "charlora:train": 9.6, "charlora:train:zimage": 10.9,
-                "charlora:train:chroma": 20.5, "charlora:install": 5, "makevrm": 8}
+                "charlora:train:chroma": 20.5, "charlora:install": 5, "makevrm": 8,
+                # character packs: a full build is mostly the two 3D models (base + one look)
+                "makepack": 1000, "makepack:animations": 20, "makepack:clip": 25, "makepack:small": 60}
 
 
 _sprite_sets = None
@@ -793,6 +819,18 @@ def job_kind(j):
         size = j.get("units") or 1
     elif t == "make2d" and sub == "new":
         size = 0 if "--image" in a else num("--options", 1)
+    elif t == "makepack":
+        only = set((val("--only", "") or "").split(",")) - {""}
+        if "--clips" in a:                                   # new takes of some clips
+            kind, size = "makepack:clip", len(val("--clips", "").split(","))
+        elif only and only <= {"animations", "previews", "persona"}:   # per clip
+            kind = "makepack:animations"
+            try:
+                size = len(makepack.clip_list(load_pack(a[0]) or {}))
+            except (BadRequest, OSError, IndexError):
+                size = 10
+        elif only and not only & {"model", "looks"}:         # minutes, not a 3D model
+            kind = "makepack:small"
     return kind, max(size, 0.2)
 
 
@@ -1408,6 +1446,122 @@ def zip_2d(name, part):
     return buf.getvalue()
 
 
+# ---------------------------------------------------------------- character packs
+# A pack is out/<name>/charpack.yaml (the settings, see templates/charpack.yaml) and what
+# makepack builds from it in out/<name>/pack/. The portal edits the same YAML file.
+
+PACK_HEADER = ("# Character pack settings (makepack). Field notes: ~/3d/templates/charpack.yaml.\n"
+               "# Edited in the portal: comments in this file are not kept.\n")
+
+
+def pack_names():
+    return sorted(d for d in os.listdir(OUT) if re.fullmatch(r"[\w-]+", d) and d not in NAMED_DIRS
+                  and os.path.isfile(os.path.join(OUT, d, "charpack.yaml")))
+
+
+def load_pack(name):
+    import yaml
+    p = os.path.join(OUT, name, "charpack.yaml")
+    if not re.fullmatch(r"[\w-]+", name) or not os.path.isfile(p):
+        return None
+    try:
+        return yaml.safe_load(open(p)) or {}
+    except yaml.YAMLError as e:
+        raise BadRequest(f"charpack.yaml can't be read: {e}") from None
+
+
+def pack_template():
+    import yaml
+    return yaml.safe_load(open(makepack.TEMPLATE))
+
+
+def pack_thumb(name, cfg):
+    base = ((cfg.get("model") or {}).get("name") or name) if (cfg.get("model") or {}).get("source") == "existing" else name
+    for rel in (f"{base}/preview.png", f"{base}/concept.png", f"{name}/pack/faces.png"):
+        if os.path.isfile(os.path.join(OUT, rel)):
+            return rel
+    return None
+
+
+def pack_list():
+    out = []
+    for n in pack_names():
+        try:
+            cfg = load_pack(n)
+        except BadRequest:
+            cfg = {}
+        built = os.path.isfile(os.path.join(OUT, n, "pack", f"{n}.vrm"))
+        out.append({"name": n, "title": (cfg.get("character") or {}).get("name") or n, "built": built,
+                    "thumb": pack_thumb(n, cfg),
+                    "mtime": os.path.getmtime(os.path.join(OUT, n, "charpack.yaml"))})
+    return sorted(out, key=lambda x: -x["mtime"])
+
+
+def pack_info(name, jobs):
+    cfg = load_pack(name)
+    if cfg is None:
+        return None
+    pdir = os.path.join(OUT, name, "pack")
+    files = {}
+    if os.path.isdir(pdir):
+        for root, _, fs in os.walk(pdir):
+            for f in fs:
+                if f.startswith("."):
+                    continue
+                full = os.path.join(root, f)
+                st = os.stat(full)
+                files[os.path.relpath(full, pdir)] = {"size": st.st_size, "mtime": round(st.st_mtime)}
+    active = [{"id": j["id"], "title": j["title"], "status": j["status"], "args": j["args"]}
+              for j in jobs.list() if j["tool"] == "makepack" and j["outdir"] == name
+              and j["status"] in ("queued", "running")]
+    rigged = sorted(n for n in os.listdir(OUT) if n not in NAMED_DIRS and re.fullmatch(r"[\w-]+", n)
+                    and os.path.isfile(os.path.join(OUT, n, f"{n}.blend"))
+                    and os.path.isfile(os.path.join(OUT, n, f"{n}-joints.json")))
+    return {"name": name, "config": cfg, "problems": makepack.problems(cfg), "files": files,
+            "active": active, "parts": makepack.PARTS, "thumb": pack_thumb(name, cfg),
+            "rigged": rigged, "templates": templates(),
+            "model_built": os.path.isfile(os.path.join(OUT, name, f"{name}.blend"))}
+
+
+def save_pack(name, cfg, create=False):
+    import yaml
+    name = slug(name)
+    if not name or name in NAMED_DIRS:
+        raise BadRequest("choose another name")
+    if not isinstance(cfg, dict):
+        raise BadRequest("settings must be an object")
+    p = os.path.join(OUT, name, "charpack.yaml")
+    if create and os.path.exists(p):
+        raise BadRequest(f"there's already a pack called {name}")
+    if not create and not os.path.exists(p):
+        raise BadRequest("no such pack")
+    errs = makepack.problems(cfg)
+    if errs:
+        raise BadRequest("; ".join(errs))
+    text = PACK_HEADER + yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True, width=100)
+    if len(text) > 200_000:
+        raise BadRequest("settings too long")
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p + ".tmp", "w") as f:
+        f.write(text)
+    os.replace(p + ".tmp", p)
+    return name
+
+
+def zip_pack(name):
+    d = os.path.join(OUT, slug(name), "pack")
+    if not os.path.isdir(d):
+        raise BadRequest("nothing built yet")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for root, _, fs in os.walk(d):
+            for f in sorted(fs):
+                if not f.startswith("."):
+                    full = os.path.join(root, f)
+                    z.write(full, os.path.join(slug(name), os.path.relpath(full, d)))
+    return buf.getvalue()
+
+
 # ---------------------------------------------------------------- HTTP
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -1526,7 +1680,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path, qs = url.path, urllib.parse.parse_qs(url.query)
         if path in ("/", "/index.html") or path.startswith("/static/"):
             name = "index.html" if path in ("/", "/index.html") else os.path.basename(path)
-            f = os.path.join(STATIC, name)
+            # static/vendor/: three.js and three-vrm for the pack page's 3D viewer
+            sub = "vendor" if path.startswith("/static/vendor/") else ""
+            f = os.path.join(STATIC, sub, name)
             if not os.path.isfile(f):
                 return self.send(404, "not found", "text/plain")
             ctype = mimetypes.guess_type(f)[0] or "application/octet-stream"
@@ -1611,6 +1767,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             data = zip_2d(m.group(1), part)
             return self.send(200, data, "application/zip", {
                 "Content-Disposition": f'attachment; filename="{slug(m.group(1))}-{part}.zip"'})
+        if path == "/api/packs":
+            return self.send(200, pack_list())
+        if path == "/api/pack-template":
+            return self.send(200, {"config": pack_template(), "templates": templates(), "parts": makepack.PARTS})
+        m = re.fullmatch(r"/api/pack/([\w-]+)", path)
+        if m:
+            info = pack_info(m.group(1), self.server.jobs)
+            return self.send(200, info) if info else self.send(404, {"error": "no such character pack"})
+        m = re.fullmatch(r"/api/pack/([\w-]+)/zip", path)
+        if m:
+            return self.send(200, zip_pack(m.group(1)), "application/zip", {
+                "Content-Disposition": f'attachment; filename="{slug(m.group(1))}-pack.zip"'})
         if path == "/api/lora":
             return self.send(200, lora_overview(self.server.jobs))
         m = re.fullmatch(r"/api/lora/([\w-]+)", path)
@@ -1811,6 +1979,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             os.replace(p + ".tmp", p)
             self.server.jobs.publish({"type": "story", "name": slug(m.group(1))})
             return self.send(200, {"ok": True})
+        m = re.fullmatch(r"/api/pack/([\w-]+)", path)
+        if m:   # save a pack's settings: {config, create}
+            name = slug(m.group(1))
+            if not body.get("create") and self.server.jobs.busy(name):
+                raise BadRequest("this pack is building; wait for the job to finish before changing it")
+            return self.send(200, {"name": save_pack(name, body.get("config"), create=bool(body.get("create")))})
         if path == "/api/lora":   # a new project for your own pictures
             try:
                 meta = loras.create(slug(_s(body, "name", required=True)), _s(body, "kind", required=True),

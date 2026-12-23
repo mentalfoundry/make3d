@@ -43,7 +43,7 @@ def run(tool, *args):
     cmd = [PY, "-I", "-u", os.path.join(TOOLS, tool), *map(str, args)]
     log("  $ " + " ".join([os.path.basename(tool)] + [str(a) for a in args])[:220])
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                         env=dict(os.environ, MAKE3D_PROGRESS=""))   # sub-tools don't overwrite our progress
+                         env=progress.child_env())   # the sub-tool's 0-100 % fills our current slice
     for line in p.stdout:
         print("    " + line.rstrip(), flush=True)
     if p.wait() != 0:
@@ -69,6 +69,13 @@ def load(name_or_path):
 
 
 def check(cfg):
+    errs = problems(cfg)
+    if errs:
+        sys.exit("charpack.yaml problems:\n  - " + "\n  - ".join(errs))
+
+
+def problems(cfg):
+    """Everything wrong with a pack's settings, as readable sentences (empty list: fine)."""
     errs = []
     ch = cfg.get("character") or {}
     if not (ch.get("name") or "").strip():
@@ -96,8 +103,19 @@ def check(cfg):
     for lk in cfg.get("looks") or []:
         if not ID_RE.match(lk.get("id", "")):
             errs.append(f"looks: id {lk.get('id')!r} must start with a letter, then a-z 0-9 _")
-    if errs:
-        sys.exit("charpack.yaml problems:\n  - " + "\n  - ".join(errs))
+        if not (lk.get("prompt") or "").strip():
+            errs.append(f"looks.{lk.get('id')}: describe the outfit")
+    for b in cfg.get("backgrounds") or []:
+        if not ID_RE.match(b.get("id", "")):
+            errs.append(f"backgrounds: id {b.get('id')!r} must start with a letter, then a-z 0-9 _")
+        if not (b.get("prompt") or "").strip():
+            errs.append(f"backgrounds.{b.get('id')}: describe the picture")
+    m = cfg.get("model") or {}
+    if m.get("source", "prompt") == "prompt" and not (m.get("prompt") or "").strip():
+        errs.append("model: describe the character")
+    if m.get("source") not in (None, "prompt", "art", "existing"):
+        errs.append("model.source must be prompt, art or existing")
+    return errs
 
 
 # ------------------------------------------------------------------ parts
@@ -168,28 +186,33 @@ def part_looks(cfg, name, base, pack, force):
         sys.exit(f"no {concept}: looks are redrawn from the base model's concept picture")
     main_h = vrm_height(os.path.join(pack, f"{name}.vrm"))
     os.makedirs(os.path.join(pack, "looks"), exist_ok=True)
-    for lk in looks:
-        lid, ln = lk["id"], f"{base}_{lk['id']}"
-        ldir = os.path.join(OUT, ln)
-        if not (os.path.isfile(os.path.join(ldir, f"{ln}.blend")) and not force):
-            os.makedirs(ldir, exist_ok=True)
-            img = os.path.join(ldir, "look-concept.png")
-            log(f"  look {lid}: redrawing the outfit")
-            png = lemon.edit_image(
-                "Image 1 shows a character. Draw exactly the same person, same face, hair, body, "
-                "pose, framing, lighting and plain background, but wearing: " + lk["prompt"].strip()
-                + ". Keep the arms and fingers exactly where they are.", [concept], seed=int(lk.get("seed", 42)))[0]
-            open(img, "wb").write(png)
-            run("make3d.py", "--image", img, "--name", ln)
-        run("makevrm.py", ln)
-        dst = os.path.join(pack, "looks", f"{lid}.vrm")
-        shutil.copy2(os.path.join(ldir, f"{ln}.vrm"), dst)
-        h = vrm_height(dst)
-        warn = ""
-        if main_h and h and abs(h - main_h) / main_h > 0.2:
-            warn = f"  WARNING: {h:.2f} m vs {main_h:.2f} m (Utsuwa warns above 20 %)"
-        log(f"  -> looks/{lid}.vrm{warn}")
+    for k, lk in enumerate(looks):
+        with progress.part(k / len(looks), (k + 1) / len(looks), f"look {lk['id']}"):
+            make_look(lk, base, concept, pack, main_h, force)
 
+
+def make_look(lk, base, concept, pack, main_h, force):
+    import lemon
+    lid, ln = lk["id"], f"{base}_{lk['id']}"
+    ldir = os.path.join(OUT, ln)
+    if not (os.path.isfile(os.path.join(ldir, f"{ln}.blend")) and not force):
+        os.makedirs(ldir, exist_ok=True)
+        img = os.path.join(ldir, "look-concept.png")
+        log(f"  look {lid}: redrawing the outfit")
+        png = lemon.edit_image(
+            "Image 1 shows a character. Draw exactly the same person, same face, hair, body, "
+            "pose, framing, lighting and plain background, but wearing: " + lk["prompt"].strip()
+            + ". Keep the arms and fingers exactly where they are.", [concept], seed=int(lk.get("seed", 42)))[0]
+        open(img, "wb").write(png)
+        run("make3d.py", "--image", img, "--name", ln)
+    run("makevrm.py", ln)
+    dst = os.path.join(pack, "looks", f"{lid}.vrm")
+    shutil.copy2(os.path.join(ldir, f"{ln}.vrm"), dst)
+    h = vrm_height(dst)
+    warn = ""
+    if main_h and h and abs(h - main_h) / main_h > 0.2:
+        warn = f"  WARNING: {h:.2f} m vs {main_h:.2f} m (Utsuwa warns above 20 %)"
+    log(f"  -> looks/{lid}.vrm{warn}")
 
 def clip_list(cfg):
     a = cfg.get("animations") or {}
@@ -200,8 +223,13 @@ def clip_list(cfg):
     return clips
 
 
-def part_animations(cfg, pack):
+def part_animations(cfg, pack, only_clips=None):
     clips = clip_list(cfg)
+    if only_clips:
+        missing = set(only_clips) - {c["id"] for c in clips}
+        if missing:
+            sys.exit(f"no animation(s) {', '.join(sorted(missing))} in charpack.yaml")
+        clips = [c for c in clips if c["id"] in only_clips]
     if not clips:
         log("  no animations in the file"); return
     adir = os.path.join(pack, "animations")
@@ -282,6 +310,9 @@ def part_persona(cfg, pack, name):
 def part_previews(cfg, name, pack):
     import vrma_preview
     vrm = os.path.join(pack, f"{name}.vrm")
+    if not os.path.isfile(vrm):
+        log("  no avatar yet (build the vrm part first); skipping previews")
+        return
     vrma_preview.render_expressions(vrm, os.path.join(pack, "faces.png"))
     adir = os.path.join(pack, "animations")
     clips = [os.path.join(adir, f"{c['id']}.vrma") for c in clip_list(cfg)
@@ -348,6 +379,7 @@ def main():
     ap.add_argument("--only", help="comma-separated parts: " + ",".join(PARTS))
     ap.add_argument("--rebuild-model", action="store_true", help="remake the 3D model even if it exists")
     ap.add_argument("--rebuild-looks", action="store_true", help="redraw and remake the outfit models")
+    ap.add_argument("--clips", help="with the animations part: only these ids (comma-separated)")
     a = ap.parse_args()
 
     if a.init:
@@ -379,28 +411,27 @@ def main():
                "persona": 1, "previews": 2}
     total = sum(weights[p] for p in parts)
     done = 0
-    base = name
+    m = cfg.get("model") or {}
+    base = (m.get("name") or name) if m.get("source") == "existing" else name
     for p in parts:
-        progress.report(done / total, f"{p}")
-        log(f"== {p}")
-        if p == "model":
-            base = part_model(cfg, name, a.rebuild_model)
-        elif p == "vrm":
-            if (cfg.get("model") or {}).get("source") == "existing":
-                base = (cfg.get("model") or {}).get("name") or name
-            part_vrm(cfg, base, pack, name)
-        elif p == "looks":
-            part_looks(cfg, name, base, pack, a.rebuild_looks)
-        elif p == "animations":
-            part_animations(cfg, pack)
-        elif p == "backgrounds":
-            part_backgrounds(cfg, name, pack)
-        elif p == "voice":
-            part_voice(cfg, pack)
-        elif p == "persona":
-            part_persona(cfg, pack, name)
-        elif p == "previews":
-            part_previews(cfg, name, pack)
+        with progress.part(done / total, (done + weights[p]) / total, p):
+            log(f"== {p}")
+            if p == "model":
+                base = part_model(cfg, name, a.rebuild_model)
+            elif p == "vrm":
+                part_vrm(cfg, base, pack, name)
+            elif p == "looks":
+                part_looks(cfg, name, base, pack, a.rebuild_looks)
+            elif p == "animations":
+                part_animations(cfg, pack, a.clips.split(",") if a.clips else None)
+            elif p == "backgrounds":
+                part_backgrounds(cfg, name, pack)
+            elif p == "voice":
+                part_voice(cfg, pack)
+            elif p == "persona":
+                part_persona(cfg, pack, name)
+            elif p == "previews":
+                part_previews(cfg, name, pack)
         done += weights[p]
     if os.path.exists(os.path.join(pack, "openwebui.json")):
         write_readme(cfg, name, pack)

@@ -415,3 +415,40 @@ form .grid.basic { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
 header.menu-open nav .nav-sep { display: none; }
 .next-steps .row { gap: 8px; }
 .vrm-anims td:first-child, .vrm-anims td:nth-child(2), .vrm-anims td:last-child { width: 1%; white-space: nowrap; }
+
+/* ---- character packs (pack.js) */
+.pack-top { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 14px; align-items: start; }
+.pack-viewer { position: relative; width: 100%; height: min(62vh, 560px); border-radius: 8px; overflow: hidden;
+  background: radial-gradient(circle at 50% 35%, var(--panel-2), var(--bg)); }
+.pack-viewer canvas { display: block; width: 100%; height: 100%; cursor: grab; }
+.pack-viewer canvas:active { cursor: grabbing; }
+.pv-msg { position: absolute; inset: 0; display: grid; place-items: center; }
+.pv-buttons { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.pv-buttons > span { margin-right: 4px; }
+.pack-thumb { max-width: 100%; border-radius: 8px; }
+.pack-clips { width: 100%; border-collapse: collapse; }
+.pack-clips th { text-align: left; font-size: .8rem; color: var(--muted); font-weight: 600; padding: 6px 8px; }
+.pack-clips td { vertical-align: top; padding: 8px; border-top: 1px solid var(--line); }
+.pack-clips td:first-child { width: 28%; }
+.pack-clip-acts { width: 17em; }
+.pack-clip-acts > div { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; align-items: center; }
+#pk-settings > summary { cursor: pointer; }
+#pk-form h4 { margin: 10px 0 0; }
+.pack-rows { display: flex; flex-direction: column; gap: 6px; }
+.pack-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.pack-row input { min-width: 0; }
+.pack-row .pk-id { flex: 0 0 9em; font-family: monospace; }
+.pack-row .pk-name { flex: 0 0 8em; }
+.pack-row .pk-sec { flex: 0 0 4.5em; }
+.pack-row .pk-prompt { flex: 2 1 16em; }
+.pack-row .pk-desc { flex: 2 1 16em; }
+.pack-rows > button[data-add] { align-self: flex-start; }
+@media (max-width: 720px) {
+  .pack-top { grid-template-columns: 1fr; }
+  .pack-viewer { height: 60vh; }
+  .pack-row .pk-id, .pack-row .pk-name { flex: 1 1 40%; }
+  .pack-clips thead { display: none; }
+  .pack-clips tr { display: grid; grid-template-columns: 1fr; border-top: 1px solid var(--line); padding: 8px 0; }
+  .pack-clips td { border: 0; padding: 2px 0; width: auto !important; }
+  .pack-clip-acts > div { justify-content: flex-start; min-width: 0; }
+}

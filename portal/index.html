@@ -6,6 +6,9 @@
 <title>make3d</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 3 28 9.5v13L16 29 4 22.5v-13z' fill='%23c2662d'/%3E%3Cpath d='M16 3 28 9.5 16 16 4 9.5z' fill='%23e8955c'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="static/style.css">
+<!-- three.js + three-vrm for the character pack viewer (static/vrmviewer.js); must come before any module -->
+<script type="importmap">{"imports": {"three": "./static/vendor/three.module.js", "three/GLTFLoader": "./static/vendor/GLTFLoader.js",
+  "@pixiv/three-vrm": "./static/vendor/three-vrm.module.min.js", "@pixiv/three-vrm-animation": "./static/vendor/three-vrm-animation.module.min.js"}}</script>
 </head>
 <body>
 <div id="login" class="login" hidden>
@@ -27,6 +30,7 @@
       <a href="#2d">2D characters</a>
       <a href="#video">Video</a>
       <a href="#sound">Sound</a>
+      <a href="#pack">Characters</a>
       <span class="nav-sep" aria-hidden="true"></span>
       <a href="#library">Library</a>
       <a href="#jobs">Jobs <span id="jobs-badge" class="badge" hidden></span></a>
@@ -40,5 +44,6 @@
 <script src="static/twod.js"></script>
 <script src="static/annotate.js"></script>
 <script src="static/lora.js"></script>
+<script src="static/pack.js"></script>
 </body>
 </html>

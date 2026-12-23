@@ -852,8 +852,16 @@ description), the persona text, previews, and a `README.md` with upload steps fo
 and **Open WebUI** voice calls (`utsuwa.json`, `openwebui.json` hold the same settings as data).
 
 Parts: `model, vrm, looks, animations, backgrounds, voice, persona, previews`. An existing
-model is kept unless `--rebuild-model`; looks likewise with `--rebuild-looks`. A full pack
-with one look takes about 15-20 minutes, mostly the two 3D models.
+model is kept unless `--rebuild-model`; looks likewise with `--rebuild-looks`; `--clips wave,nod`
+with `--only animations` remakes just those clips. A full pack with one look takes about
+15-20 minutes, mostly the two 3D models.
+
+**In the portal: Characters.** The same packs from any browser: a short form starts a pack
+(from a description or a rigged character in the library), and each pack's page has a live 3D
+view (three-vrm, drag to turn, Face for a close-up) that plays every clip and expression, all
+outfits, **Another take** per clip (a new seed, ~20 s), build buttons for everything or single
+parts, a settings editor for every field in `charpack.yaml` (saving rewrites the file without
+its comments), the voice sample, and a zip download of the pack.
 
 ## Music and sound effects: `makesound`
 
