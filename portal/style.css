@@ -426,6 +426,16 @@ header.menu-open nav .nav-sep { display: none; }
 .pv-buttons { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .pv-buttons > span { margin-right: 4px; }
 .pack-thumb { max-width: 100%; border-radius: 8px; }
+.pack-side { min-width: 0; }
+.pack-anims { gap: 8px; }
+.pack-anim-list { max-height: min(46vh, 420px); overflow-y: auto; margin: 0 -6px; padding: 0 6px; }
+.pack-anim-list h4 { margin: 10px 0 4px; font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.pack-anim-list h4:first-child { margin-top: 0; }
+.pack-anim { display: flex; align-items: center; gap: 6px; padding: 3px 4px; border-radius: 6px; }
+.pack-anim .pa-play, .pack-anim .pa-name { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pack-anim .pa-len { flex: none; }
+.pack-anim.playing { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.pack-anim.playing .pa-play { border-color: var(--accent); }
 .pack-clips { width: 100%; border-collapse: collapse; }
 .pack-clips th { text-align: left; font-size: .8rem; color: var(--muted); font-weight: 600; padding: 6px 8px; }
 .pack-clips td { vertical-align: top; padding: 8px; border-top: 1px solid var(--line); }

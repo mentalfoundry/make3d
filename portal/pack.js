@@ -118,12 +118,13 @@ async function packPage(arg) {
           <span class="row"><button class="ghost small" id="pv-face" type="button">${st.face ? "Whole body" : "Face"}</button><button class="ghost small" id="pv-reset" type="button" title="Face the front">Reset view</button></span></div>
           <div id="pv" class="pack-viewer"><span class="muted small pv-msg">Loading the avatar…</span></div>
           <div class="pv-buttons"><span class="small muted">Expressions</span>${EXPRESSIONS.map(n => `<button class="ghost small" data-expr="${n}" type="button">${n}</button>`).join("")}</div>
-          <p class="small muted" style="margin:0">Drag to turn, scroll to zoom. Clips below play here; one-off clips go back to the first idle.</p>`
+          <p class="small muted" style="margin:0">Drag to turn, scroll to zoom. Clips on the right play here; one-off clips go back to the first idle.</p>`
         : `<p class="muted">No avatar yet. ${busy ? "It's being built." : "Build the pack to make it."}</p>${info.thumb ? `<img class="pack-thumb" src="${outUrl(info.thumb)}" alt="">` : ""}`}
       </div>
+      <div class="stack pack-side">
       <div class="card stack">
         <h3 style="margin:0">Build</h3>
-        <p class="small muted" style="margin:0">${has(`${name}.vrm`) ? "Built parts are kept: an existing 3D model or outfit isn't remade unless you tick it below." : "Builds the 3D model, avatar, outfits, animations, backgrounds, voice and persona. About 15–20 minutes, mostly the 3D models."}</p>
+        <p class="small muted" style="margin:0">${has(`${name}.vrm`) ? "Built parts are kept: an existing 3D model or outfit isn't remade unless you tick it below." : "Builds the 3D model, avatar, outfits, animations, backgrounds, voice and persona. About 30 minutes from a description (mostly the 3D models), less from an existing character."}</p>
         <div class="row"><button class="primary" id="pk-build" type="button"${busy || info.problems.length ? " disabled" : ""}>${has(`${name}.vrm`) ? "Rebuild everything" : "Build the pack"}</button></div>
         <details><summary class="small">Only some parts</summary><div class="checks">${partBoxes}</div>
           <label class="check"><input type="checkbox" id="pk-rm"><span>Remake the 3D model</span></label>
@@ -132,17 +133,17 @@ async function packPage(arg) {
         ${has("voice.wav") ? `<div><span class="small muted">Voice sample</span><audio controls preload="none" src="${packFile(name, "voice.wav", files)}" style="width:100%"></audio></div>` : ""}
         ${has("README.md") ? `<p class="small" style="margin:0"><a href="${packFile(name, "README.md", files)}" target="_blank">Upload steps for Utsuwa and Open WebUI</a> · <a href="${packFile(name, "persona.txt", files)}" target="_blank">persona.txt</a></p>` : ""}
       </div>
+        <div class="card stack pack-anims"><div class="row spread"><h3 style="margin:0">Animations</h3><span class="small muted">${clips.filter(c => has(`voice-animations/${c.id}.vrma`)).length} of ${clips.length} made</span></div>
+          <div class="pack-anim-list">${ANIM_GROUPS.filter(([g]) => clips.some(c => c.group === g)).map(([g, label]) => `<h4>${esc(label)}</h4>${clips.filter(c => c.group === g).map(c => { const f = `voice-animations/${c.id}.vrma`, made = has(f);
+            return `<div class="pack-anim" data-clip="${esc(c.id)}" title="${esc(c.prompt + (c.description ? "\n" + c.description : ""))}">
+              ${made ? `<button class="small pa-play" data-play="${esc(c.id)}" type="button">▶ ${esc(c.name || c.id)}</button>` : `<span class="small pa-name">${esc(c.name || c.id)} <span class="muted">· not made</span></span>`}
+              <span class="small muted pa-len">${esc(c.seconds ?? 4)} s</span>
+              <button class="ghost small" data-take="${esc(c.id)}" type="button" title="Make it again with a new random seed"${busy ? " disabled" : ""}>${made ? "Another take" : "Make"}</button>
+              ${made ? `<a class="small" href="${packDl(name, f)}" download title="Download">.vrma</a>` : ""}</div>`; }).join("")}`).join("")}</div>
+          <p class="small muted" style="margin:0">Hover a clip for its prompt; edit prompts under Settings.</p></div>
+      </div>
     </div>
 
-    <div class="card stack"><div class="row spread"><h3 style="margin:0">Animations</h3><span class="small muted">${clips.filter(c => has(`voice-animations/${c.id}.vrma`)).length} of ${clips.length} made</span></div>
-      <table class="pack-clips"><thead><tr><th>Clip</th><th>What it does</th><th></th></tr></thead><tbody>
-      ${clips.map(c => { const f = `voice-animations/${c.id}.vrma`, made = has(f);
-        return `<tr><td><b>${esc(c.name || c.id)}</b>${c.name && c.name !== c.id ? ` <code class="small">${esc(c.id)}</code>` : ""}<br><span class="small muted">${esc(ANIM_GROUPS.find(g => g[0] === c.group)[1].toLowerCase())} · ${esc(c.seconds ?? 4)} s</span></td>
-          <td class="small">${esc(c.prompt)}${c.description ? `<br><span class="muted">${esc(c.description)}</span>` : ""}</td>
-          <td class="pack-clip-acts"><div>${made ? `<button class="small" data-play="${esc(c.id)}" type="button">Play</button>` : `<span class="small muted">not made</span>`}
-            <button class="ghost small" data-take="${esc(c.id)}" type="button" title="Make it again with a new random seed"${busy ? " disabled" : ""}>${made ? "Another take" : "Make"}</button>
-            ${made ? `<a class="small" href="${packDl(name, f)}" download>.vrma</a>` : ""}</div></td></tr>`; }).join("")}
-      </tbody></table></div>
 
     ${["faces.png", "animations.png"].some(has) || Object.keys(files).some(f => f.startsWith("backgrounds/")) ? `<div class="card stack"><h3 style="margin:0">Pictures</h3><div class="media-grid">
       ${Object.keys(files).filter(f => /^(faces|animations)\.png$|^backgrounds\/.*\.(png|jpe?g|webp)$/.test(f)).sort().map(f =>
@@ -189,6 +190,10 @@ async function packPage(arg) {
     } catch (e) { box.innerHTML = `<p class="error small">The 3D view couldn't start: ${esc(e.message)}</p>`; }
     main.querySelectorAll("[data-play]").forEach(b => b.onclick = () => {
       const c = clips.find(x => x.id === b.dataset.play);
+      main.querySelectorAll(".pack-anim.playing").forEach(x => x.classList.remove("playing"));
+      b.closest(".pack-anim")?.classList.add("playing");
+      const r = box.getBoundingClientRect();
+      if (r.bottom < 80 || r.top > innerHeight - 80) box.scrollIntoView({ behavior: "smooth", block: "center" });
       packViewer?.play(packFile(name, `voice-animations/${c.id}.vrma`, files), { loop: c.group !== "emotes" });
       if (c.group !== "emotes" && c.group !== "idles") setTimeout(() => idle && packViewer?.setIdle(packFile(name, `voice-animations/${idle.id}.vrma`, files)), (c.seconds || 4) * 2000);
     });
