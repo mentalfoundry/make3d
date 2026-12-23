@@ -309,22 +309,22 @@ const pages = {
       check: v => {
         if (v.preset === "_prop") { delete v.preset; v.prop = true; }
         // Pick first: draw 2 concepts and stop (unless Variations asks for more), then build the chosen one
-        if (v.preview && !v.options) v.options = 2;
-        delete v.preview;
+        if (v.concepts > 1) v.options = Number(v.concepts);   // draw them and stop, so you pick one
+        delete v.concepts;
       },
       fields: [
         F.area("description", "Description", { req: true, ph: "a dwarf blacksmith with a leather apron and a braided red beard" }),
         F.sel("preset", "Asset type", await presetOptions(), { help: "Sets triangles, textures, detail and size", note: true }),
         ...await styleFields(false),
-        F.check("preview", "Pick from 2 concepts before building", { value: true, full: true,
-          help: "About a minute to draw them, then choose one with 'Make 3D from this' and the 10–20 minute build starts. Untick to build straight away" }),
+        F.sel("concepts", "Concept", [["2", "Draw 2, I pick one, then build (recommended)"], ["4", "Draw 4, I pick one, then build"],
+                                      ["1", "Draw 1 and build it straight away"]],
+          { value: "2", help: "Drawing takes about a minute; picking one saves a 10–20 minute build of a concept you don't like" }),
         F.sel("template", "Pose template", await templateOptions(), { adv: "Body", help: "Body shape and pose" }),
         F.num("height", "Height (m)", { adv: "Body", min: 0.05, max: 50, ph: "1.8 / 1.0" }),
         F.sel("resolution", "TRELLIS resolution", [["", "default"], "512", "1024", "1536"], { adv: "Quality", help: "Default: 1024 characters, 512 objects" }),
         F.num("tris", "Triangle budget", { adv: "Quality", min: 500, max: 500000, step: 100, ph: "30000" }),
         F.sel("tex", "Texture size", [["", "default (2048)"], "512", "1024", "2048", "4096"], { adv: "Quality" }),
         F.text("name", "Name", { adv: "Run", help: "Output folder (default: from the description)" }),
-        F.num("options", "Variations", { adv: "Run", min: 1, max: 6, step: 1, ph: "1", help: "Draw several concepts and stop, so you can pick one with 'Make 3D from this'" }),
         F.num("seed", "Seed", { adv: "Run", min: 0, step: 1, ph: "42" }),
         F.check("no_rig", "Skip rigging", { adv: "Run" }),
       ],
@@ -348,6 +348,11 @@ const pages = {
     await presetOptions();
     toolPage({
       title: "3D model", tool: "art3d", extra: from ? { from } : {}, top: sectionSwitch("3d", "#art"),
+      check: v => {   // one menu for how many redraws and who picks
+        if (v.concepts === "pick3") Object.assign(v, { options: 3, stop: true });
+        if (v.concepts === "pick6") Object.assign(v, { options: 6, stop: true });
+        delete v.concepts;
+      },
       intro: "Start from your own image. Character art in any pose is described by the vision model and redrawn in an A- or T-pose in your style, and the best candidate goes on to 3D. Art that's already posed, and objects, go straight to 3D.",
       note: from ? `Using <b>${esc(from)}</b> from the library. <a href="#art">Upload a different image instead</a><br><img src="${outUrl(from)}" alt="" style="max-height:220px;margin-top:8px;border-radius:6px">` : "",
       fields: [
@@ -355,6 +360,9 @@ const pages = {
         F.sel("mode", "What is it?", MODES, { value: mode, full: true }),
         F.sel("preset", "Asset type", [], { help: "Sets triangles, textures and detail", note: true }),
         ...await styleFields(true),
+        F.sel("concepts", "Pose redraw", [["auto", "Draw 3, use the best one automatically"], ["pick3", "Draw 3, I pick one, then build"],
+                                          ["pick6", "Draw 6, I pick one, then build"]],
+          { value: "auto", help: "Your art redrawn in an A-pose. Picking yourself means coming back after about a minute" }),
         F.text("hint", "Hint", { adv: "Look", full: true, help: "Correct anything the vision model gets wrong, e.g. 'she carries a bow on her back'" }),
         F.check("face", "Match the face closely", { adv: "Look", help: "Gives the redraw a close-up of the face and checks each candidate's likeness. About a minute slower. Only use for real people who have agreed to it." }),
         F.sel("pose", "Pose", [["a", "A-pose (recommended)"], ["t", "T-pose"]], { adv: "Body" }),
@@ -363,16 +371,14 @@ const pages = {
         F.num("tris", "Triangle budget", { adv: "Quality", min: 500, max: 500000, step: 100, ph: "30000" }),
         F.sel("tex", "Texture size", [["", "default (2048)"], "512", "1024", "2048", "4096"], { adv: "Quality" }),
         F.text("name", "Name", { adv: "Run", help: from ? `Default: ${from.startsWith("images/") ? from.split("/")[1] : from.split("/")[0]}` : "Default: from the file name" }),
-        F.num("options", "Variations", { adv: "Run", min: 1, max: 6, step: 1, ph: "3", help: "Pose redraws to choose from; the best one goes on to 3D" }),
         F.num("seed", "Seed", { adv: "Run", min: 0, step: 1, ph: "42" }),
-        F.check("stop", "Stop after the pose candidates", { adv: "Run", help: "Pick one yourself with 'Make 3D from this'" }),
       ],
     });
     const form = $("#tool-form");
     const sync = () => {
       const m = form.elements.mode.value;
       // Redraw-only fields
-      for (const k of ["pose", "template", "hint", "options", "stop", "face", "style", "hands"]) { const el = form.elements[k]; if (el) el.closest("label").hidden = m !== "pose"; }
+      for (const k of ["pose", "template", "hint", "options", "stop", "face", "style", "hands", "concepts"]) { const el = form.elements[k]; if (el) el.closest("label").hidden = m !== "pose"; }
       // Asset types that fit: characters or objects
       const kind = m === "object" ? "prop" : "character", sel = form.elements.preset, keep = sel.value;
       sel.innerHTML = [["", "custom / default"], ...Object.entries(presetData.presets).filter(([, p]) => p.kind === kind).map(([k, p]) => [k, p.label])]

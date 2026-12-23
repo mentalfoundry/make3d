@@ -866,11 +866,12 @@ Then open `http://localhost:7870/` on this machine.
   - a character already in an A- or T-pose: used as-is
   - an object or structure: used as-is
 
-  By default *From a description* first draws 2 concepts and stops (about a minute), so a bad
-  concept doesn't cost a 15-minute build: pick one with **Make 3D from this** on the job page
-  and the build starts with the settings you chose (asset type, height, triangles, textures).
-  Untick *Pick from 2 concepts before building* to build straight away. Pose variations
-  ("Stop after the pose candidates") work the same way.
+  The **Concept** menu on *From a description* decides when you choose: by default it draws
+  2 concepts and stops (about a minute), so a bad concept doesn't cost a 15-minute build.
+  Pick one with **Make 3D from this** on the job page and the build starts with the settings
+  you chose (asset type, height, triangles, textures). It can also draw 4, or draw 1 and build
+  straight away. *From an image* has the same choice as **Pose redraw**: use the best of 3
+  automatically (default), or draw 3 or 6 and pick yourself.
 - **Next steps.** A built model's library page has buttons to put it in a picture, a video
   or a storyboard (as a `<reference>`), make or remake its voice avatar, and *Make another
   version*: the form it was made with, filled in again under a new name, so the original stays.
