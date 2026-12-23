@@ -760,6 +760,12 @@ VRM 1.0 apps, but only Open WebUI's checks have been run on it.
   the rigger found. It's bound to the VRM `aa` expression, which Open WebUI drives from
   the speech volume. Helmets and masks move with the jaw too. `--no-mouth` leaves it out,
   and Open WebUI then moves the body to the speech instead.
+- **A mouth that opens.** The face is painted on, with no opening, so dropping the jaw used
+  to stretch the lips down the chin. The front of the face is now split into smaller polygons
+  (`--face-cuts 2`, a few thousand extra vertices) and cut along the line between the painted
+  lips, corner to corner, with a dark mouth and upper teeth behind. Closed, the cut doesn't
+  show; for `aa`, `oh`, `ee` and the others the lower lip and chin swing down (11° at full
+  `aa`) and the mouth opens, widest in the middle. `--face-cuts 0` gives the old stretch.
 - **Face expressions.** The face is one painted surface, so expressions are smooth
   deformations placed with MediaPipe's face landmarker on a close-up render (eyelids, brows,
   lip corners; falls back to the rigger's body landmarks): `blink`, `blinkLeft`, `blinkRight`,

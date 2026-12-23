@@ -6,7 +6,10 @@ What it does to the rigged .blend:
      T-pose rest; Open WebUI swings the upper arms ~80 degrees down from it, so an A-pose
      rest would bury the arms in the body.
   2. Adds a jaw-drop shape key bound to the VRM "aa" expression, placed from the face
-     landmarks the rigger found (<name>-joints.json), so the mouth follows speech.
+     landmarks the rigger found (<name>-joints.json), so the mouth follows speech. The face's
+     polygons are split finer first (--face-cuts) and the painted lips are cut apart along
+     the line between them, with a dark mouth and upper teeth behind: the mouth opens instead
+     of the lips stretching down the chin.
   3. Exports a GLB and adds the VRMC_vrm extension: humanoid bone map (Mixamo names ->
      VRM bones), the mouth expressions and the avatar's metadata.
   4. Renders <name>-vrm.png: the T-pose and the face with the mouth closed and open.
@@ -27,6 +30,8 @@ ap = argparse.ArgumentParser()
 ap.add_argument("model_dir")
 ap.add_argument("--name")
 ap.add_argument("--out")
+ap.add_argument("--face-cuts", type=int, default=int(os.environ.get("VRM_FACE_CUTS", 2)),
+                help="split the face's polygons this many times per edge for smoother expressions (0 = off)")
 ap.add_argument("--mouth", type=float, default=1.0, help="how far the jaw opens (1 = about 18 degrees)")
 ap.add_argument("--no-mouth", action="store_true")
 ap.add_argument("--no-expressions", action="store_true",
@@ -353,7 +358,7 @@ def make_expressions(body, V, jaw, face, head_w):
         "angry": brows(-0.15, 0.03, squeeze=0.05) + corners(-0.08, 0) + 0.25 * both_closed,
         "sad": brows(0.15, -0.05) + corners(-0.12, -0.02) + 0.15 * both_closed,
         "relaxed": corners(0.07, 0.03) + 0.45 * both_closed,
-        "surprised": brows(0.17, 0.12) + widen_eye(0, 1) + widen_eye(1, 1) + 0.35 * jaw,
+        "surprised": brows(0.09, 0.06) + widen_eye(0, 1) + widen_eye(1, 1) + 0.35 * jaw,
         "oh": 0.65 * jaw + pucker(0.45),
         "ou": 0.3 * jaw + pucker(0.85),
         "ee": 0.2 * jaw + corners(0.03, 0.12),
@@ -367,7 +372,118 @@ def make_expressions(body, V, jaw, face, head_w):
 
 
 # ------------------------------------------------------------------ mouth
+FACE_CUTS = a.face_cuts
+
+
+def subdivide_face(body, face, cuts):
+    """Split the front of the face into smaller polygons (flat: the surface doesn't change, UVs
+    and bone weights are interpolated). Game-ready heads have a few hundred vertices on the face,
+    so bending the painted eyes and lips moved a handful of points and smeared the texture."""
+    import bmesh
+    m, d = face["mouth"], face["d"]
+    half = max(face["jaw_half"], 2 * face["mouth_half"]) * 1.1
+    bm = bmesh.new()
+    bm.from_mesh(body.data)
+    sel = [f for f in bm.faces
+           if abs(f.calc_center_median().x - m.x) < half
+           and m.z - 2.6 * d < f.calc_center_median().z < face["eye_z"] + 1.3 * d
+           and f.calc_center_median().y < face["pivot"].y]
+    edges = list({e for f in sel for e in f.edges})
+    n0 = len(bm.verts)
+    if edges:
+        bmesh.ops.subdivide_edges(bm, edges=edges, cuts=cuts, use_grid_fill=True)
+        bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 4])
+    bm.to_mesh(body.data)
+    body.data.update()
+    log(f"face subdivided: {len(sel)} faces, +{len(bm.verts) - n0:,} vertices")
+    bm.free()
+
+
+def open_mouth(body, face):
+    """Cut the painted face along the line between the lips, corner to corner, and put a dark
+    mouth inside. Closed, the two edges of the cut sit on each other and nothing shows; when
+    the jaw drops only the lower edge goes with it, so the mouth opens instead of the lips
+    stretching down the chin. Returns (seam z, half width, interior vertex indices) or None."""
+    import bmesh
+    head = body.vertex_groups.get("Head")
+    if head is None:
+        log("no Head vertex group; the mouth stays painted shut")
+        return None
+    G = face_geometry(face)
+    m, d = face["mouth"], face["d"]
+    mcx, seam = G["mouth_c"]
+    half = G["half"] * 0.95
+    bm = bmesh.new()
+    bm.from_mesh(body.data)
+    region = [f for f in bm.faces
+              if abs(f.calc_center_median().x - mcx) < half * 1.02
+              and abs(f.calc_center_median().z - seam) < 0.35 * d
+              and f.calc_center_median().y < m.y + 0.5 * d and f.normal.y < -0.2]
+    geom = list({e for f in region for e in f.edges}) + region + list({v for f in region for v in f.verts})
+    r = bmesh.ops.bisect_plane(bm, geom=geom, plane_co=(0, 0, seam), plane_no=(0, 0, 1))
+    slit = [e for e in r["geom_cut"] if isinstance(e, bmesh.types.BMEdge)
+            and all(abs(v.co.x - mcx) < half * 0.98 for v in e.verts) and len(e.link_faces) == 2]
+    if len(slit) < 4:
+        bm.free()
+        log("couldn't cut the mouth open on this face; it stays painted shut")
+        return None
+    bmesh.ops.split_edges(bm, edges=slit)
+
+    # the inside: a dark pocket behind the lips, curving back towards the corners; its lower
+    # half goes with the jaw (the weights are set by the caller)
+    bm.verts.ensure_lookup_table()
+    n0 = len(bm.verts)
+    dl = bm.verts.layers.deform.verify()
+    mat_i = len(body.data.materials)   # dark inside; mat_i + 1: the upper teeth
+    nx = 10
+    # rows from above the cut (hidden behind the upper lip) down to inside the chin; the first
+    # two bands are the upper teeth, showing just under the lip when the mouth opens
+    zs = [seam + 0.3 * d, seam + 0.06 * d, seam - 0.07 * d, seam - 0.25 * d, seam - 0.42 * d, seam - 0.58 * d]
+    nz = len(zs) - 1
+    grid = []
+    for j, zz in enumerate(zs):
+        row = []
+        for i in range(nx + 1):
+            u = -1 + 2 * i / nx
+            # teeth (the first two bands) a little behind the lips, the dark inside further back
+            v = bm.verts.new((mcx + u * half * 1.1, m.y + (0.3 if j < 3 else 0.42) * d + 0.6 * d * u * u, zz))
+            v[dl][head.index] = 1.0
+            row.append(v)
+        grid.append(row)
+    for j in range(nz):
+        for i in range(nx):
+            f = bm.faces.new((grid[j][i], grid[j][i + 1], grid[j + 1][i + 1], grid[j + 1][i]))
+            f.material_index = mat_i + (1 if j < 2 and abs(i - nx / 2) < nx / 2 - 1 else 0)
+            f.smooth = True
+    bm.normal_update()
+    inner = [f for f in bm.faces if f.material_index >= mat_i]
+    for f in inner:
+        if f.normal.y > 0:   # face the front, so it shows through the opening
+            f.normal_flip()
+    n1 = len(bm.verts)
+    bm.to_mesh(body.data)
+    body.data.update()
+    bm.free()
+    mat = bpy.data.materials.new("mouth")
+    mat.use_nodes = True
+    bsdf = mat.node_tree.nodes.get("Principled BSDF")
+    bsdf.inputs["Base Color"].default_value = (0.06, 0.015, 0.015, 1)
+    bsdf.inputs["Roughness"].default_value = 1.0
+    body.data.materials.append(mat)
+    teeth = bpy.data.materials.new("teeth")
+    teeth.use_nodes = True
+    tb = teeth.node_tree.nodes.get("Principled BSDF")
+    tb.inputs["Base Color"].default_value = (0.38, 0.35, 0.31, 1)   # in the mouth's shadow, not white
+    tb.inputs["Roughness"].default_value = 0.6
+    body.data.materials.append(teeth)
+    log(f"mouth cut open: {len(slit)} edges along the lips, {half * 200:.1f} cm wide")
+    return seam, half, np.arange(n0, n1)
+
+
 if face:
+    if FACE_CUTS:
+        subdivide_face(body, face, FACE_CUTS)
+    slit = open_mouth(body, face) if FACE_CUTS else None
     V = np.array([v.co[:] for v in body.data.vertices])   # head verts don't move in the T-pose
     m, d, pv = face["mouth"], face["d"], face["pivot"]
     head_g = body.vertex_groups.get("Head")
@@ -379,6 +495,7 @@ if face:
                 if g.group == gi:
                     hw[v.index] = g.weight
     x, y, z = V[:, 0], V[:, 1], V[:, 2]
+    G0 = face_geometry(face)
     # The jaw is everything below a plane through the lips and the hinge, in front of the
     # hinge: the cut rises from the lip line towards the hinge as it goes back into the cheeks.
     back = np.clip((y - m.y) / max(pv.y - m.y, 1e-4), 0, 1)
@@ -389,7 +506,26 @@ if face:
     w *= 1 - smoothstep(pv.y - 0.2 * d, pv.y + 0.3 * d, y)           # front of the head only
     w *= smoothstep(m.z - 2.4 * d, m.z - 1.6 * d, z)                 # not the chest under a beard
     w *= smoothstep(0.25, 0.7, hw) if head_g else 1                  # the neck stays put
-    angle = math.radians(18) * a.mouth
+    if slit:
+        # Each side of the cut by the faces it belongs to: the lower lip opens fully in the
+        # middle, tapering to the corners (a lens); the upper lip stays where it is.
+        seam, half, inner = slit
+        P = body.data.polygons
+        fc = np.zeros(len(P) * 3)
+        P.foreach_get("center", fc)
+        fz = fc[2::3]
+        acc, cnt = np.zeros(len(V)), np.zeros(len(V))
+        for p in P:
+            for vi in p.vertices:
+                acc[vi] += fz[p.index]; cnt[vi] += 1
+        below = acc / np.maximum(cnt, 1) < seam
+        lens = 1 - smoothstep(0.45 * half, 1.0 * half, np.abs(x - G0["mouth_c"][0]))
+        near = (np.abs(z - seam) < 0.6 * d) & (y < m.y + 0.6 * d)
+        w = np.where(near & below, np.maximum(w, lens), w)
+        w = np.where(near & ~below & (z > seam - 0.02 * d), np.minimum(w, 0), w)
+        # the pocket: its top stays with the upper teeth, the bottom goes with the jaw
+        w[inner] = np.clip((seam - 0.1 * d - z[inner]) / (0.4 * d), 0, 1)
+    angle = math.radians(11 if slit else 18) * a.mouth   # an open mouth shows far more than a stretch
     moved = int((w > 0.05).sum())
     if moved < 20:
         log("the mouth region has almost no vertices; skipping it")
