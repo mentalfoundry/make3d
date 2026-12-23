@@ -21,6 +21,11 @@ POINTS = {
 }
 
 
+# eye outlines, in order around the eye (MediaPipe face mesh)
+EYE_R = [33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246]
+EYE_L = [263, 249, 390, 373, 374, 380, 381, 382, 362, 398, 384, 385, 386, 387, 388, 466]
+
+
 def main():
     import mediapipe as mp
     from mediapipe.tasks.python import BaseOptions, vision
@@ -33,7 +38,21 @@ def main():
         print(json.dumps({"ok": False, "error": "no face found"}))
         return
     lm = res.face_landmarks[0]
-    print(json.dumps({"ok": True, "points": {k: [lm[i].x, lm[i].y] for k, i in POINTS.items()}}))
+    out = {"ok": True, "points": {k: [lm[i].x, lm[i].y] for k, i in POINTS.items()}}
+    if len(lm) >= 478:   # eye outlines and irises (for 3D eyes); iris colour from the picture
+        import numpy as np
+        px = np.asarray(img.numpy_view())[..., :3].astype(float)
+        H, W = px.shape[:2]
+        out["eyes"] = {}
+        for side, contour, iris in (("l", EYE_L, range(473, 478)), ("r", EYE_R, range(468, 473))):
+            c = lm[iris[0]]
+            r = float(np.mean([abs(lm[i].x - c.x) for i in (iris[1], iris[3])]))   # horizontal radius, in widths
+            yy, xx = np.mgrid[0:H, 0:W]
+            disk = (xx - c.x * W) ** 2 + (yy - c.y * H) ** 2 < (0.6 * r * W) ** 2
+            rgb = (px[disk].mean(0) / 255).tolist() if disk.any() else [0.35, 0.3, 0.25]
+            out["eyes"][side] = {"contour": [[lm[i].x, lm[i].y] for i in contour],
+                                 "iris": [c.x, c.y, r], "iris_rgb": rgb}
+    print(json.dumps(out))
 
 
 if __name__ == "__main__":

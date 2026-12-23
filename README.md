@@ -142,6 +142,25 @@ relaxed hands with the fingers together. They look more natural, but a hand whos
 touch may get no finger bones (it still bends at the wrist). The setting is under Advanced
 on the portal's 3D model page.
 
+### Faces: `facepaint`
+
+TRELLIS bakes faces soft: eyes often come out as lid outlines with skin inside, and brows
+and lips smear. After rigging, characters get the concept picture's face painted onto their
+texture: MediaPipe finds the face landmarks on the concept and on a head-on render of the
+model, each triangle of the concept's face is moved onto the model's, and the result is
+painted in from the front (only skin facing the camera, not hair hanging over it, feathered
+at the jawline and hairline, shifted to the model's skin tone). `--no-facepaint` skips it.
+
+```sh
+facepaint sydney             # paint (or repaint) an existing model's face from its concept
+facepaint sydney --restore   # back to TRELLIS's face (the original is kept as <name>-basecolor-orig.png)
+facepaint sydney --image face.png   # from another picture of the same face
+```
+
+It saves the `.blend` and re-exports the `.glb` and `.fbx`; run `makevrm` again for the voice
+avatar. Works best when the concept shows the face clearly: a fringe or a mask over the
+eyes leaves them as they were.
+
 ### Styles: `--style`
 
 The model looks like its concept image: TRELLIS copies the concept's shapes and colours.
@@ -760,6 +779,12 @@ VRM 1.0 apps, but only Open WebUI's checks have been run on it.
   the rigger found. It's bound to the VRM `aa` expression, which Open WebUI drives from
   the speech volume. Helmets and masks move with the jaw too. `--no-mouth` leaves it out,
   and Open WebUI then moves the body to the speech instead.
+- **Eyes that blink.** The eyes are cut open along the face landmarker's outlines and get
+  eyeballs behind them: a white, a pupil, and an iris in the colour of the concept picture's
+  eyes (dark brown when that can't be read, e.g. under a fringe). They sit back far enough
+  that the lids and cheeks cover their edges, follow the head, and `blink`, `blinkLeft`,
+  `blinkRight` and the squinting moods close the lids over them. They don't look around:
+  gaze still turns the head only.
 - **A mouth that opens.** The face is painted on, with no opening, so dropping the jaw used
   to stretch the lips down the chin. The front of the face is now split into smaller polygons
   (`--face-cuts 2`, a few thousand extra vertices) and cut along the line between the painted
@@ -775,7 +800,6 @@ VRM 1.0 apps, but only Open WebUI's checks have been run on it.
   jaw. Check them with `tools/vrma_preview.py <name> --expressions -o faces.png`.
 - **Feet on the floor.** The avatar stands at y = 0 with its hips over the origin, as VRM
   apps expect (animation hip movement is scaled by the rest hip height).
-- **No eye movement.** There are no eye bones, so gaze uses the head only.
 - `<name>-vrm.png` shows the T-pose and the face with the mouth closed and open
   (as far as Open WebUI opens it). Check the arms and the jaw there.
 - **Body animations.** Open WebUI has one built-in idle, which it plays in every state, so

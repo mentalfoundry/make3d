@@ -10,6 +10,8 @@ What it does to the rigged .blend:
      polygons are split finer first (--face-cuts) and the painted lips are cut apart along
      the line between them, with a dark mouth and upper teeth behind: the mouth opens instead
      of the lips stretching down the chin.
+     The eyes are cut open along the face landmarker's outlines with eyeballs behind
+     (iris colour from the concept picture), so blink closes real lids over them.
   3. Exports a GLB and adds the VRMC_vrm extension: humanoid bone map (Mixamo names ->
      VRM bones), the mouth expressions and the avatar's metadata.
   4. Renders <name>-vrm.png: the T-pose and the face with the mouth closed and open.
@@ -137,6 +139,10 @@ def face_closeup_landmarks(cx, cz, size):
         log(f"face landmarker: {res.get('error')}; using the body landmarks for expressions")
         return None
     pts = {k: (cx + (u - 0.5) * size, cz + (0.5 - v) * size) for k, (u, v) in res["points"].items()}
+    to_w = lambda u, v: (cx + (u - 0.5) * size, cz + (0.5 - v) * size)
+    pts["_eyes"] = {side: {"contour": [to_w(u, v) for u, v in e["contour"]],
+                           "iris": (*to_w(*e["iris"][:2]), e["iris"][2] * size), "rgb": e["iris_rgb"]}
+                    for side, e in (res.get("eyes") or {}).items()}
     log("face landmarker found eyes, brows and lips on a close-up render")
     return pts
 
@@ -280,7 +286,7 @@ def face_geometry(face):
             "ipd": abs(eyes[0]["c"][0] - eyes[1]["c"][0]), "source": "face" if fl else "body"}
 
 
-def make_expressions(body, V, jaw, face, head_w):
+def make_expressions(body, V, jaw, face, head_w, eyeballs=None):
     x, y, z = V[:, 0], V[:, 1], V[:, 2]
     m, d = face["mouth"], face["d"]
     G = face_geometry(face)
@@ -302,7 +308,7 @@ def make_expressions(body, V, jaw, face, head_w):
         e = G["eyes"][k]
         line = e["lower"] + 0.2 * e["h"]          # the lids meet just above the lower lid
         D = np.zeros_like(V)
-        D[:, 2] = eye_mask(e) * (line - z) * 0.92 * amount
+        D[:, 2] = eye_mask(e) * (line - z) * (1.04 if eyeballs is not None else 0.92) * amount
         return D
 
     def widen_eye(k, amount):
@@ -365,6 +371,8 @@ def make_expressions(body, V, jaw, face, head_w):
         "ih": 0.35 * jaw + corners(0.01, 0.06),
     }
     for name_, D in shapes.items():
+        if eyeballs is not None:
+            D[eyeballs] = 0   # the eyeballs stay round; the lids move over them
         sk = body.shape_key_add(name=name_, from_mix=False)
         sk.data.foreach_set("co", (V + D).ravel())
     moved = {k: int((np.linalg.norm(D, axis=1) > 0.0005).sum()) for k, D in shapes.items()}
@@ -397,6 +405,199 @@ def subdivide_face(body, face, cuts):
     body.data.update()
     log(f"face subdivided: {len(sel)} faces, +{len(bm.verts) - n0:,} vertices")
     bm.free()
+
+
+def inside_polygon(C, px, pz):
+    """Is (px, pz) inside the closed polygon C (N x 2)? Even-odd rule."""
+    x, z = C[:, 0], C[:, 1]
+    x2, z2 = np.roll(x, -1), np.roll(z, -1)
+    cross = ((z > pz) != (z2 > pz)) & (px < (x2 - x) * (pz - z) / np.where(z2 == z, 1e-12, z2 - z) + x)
+    return bool(cross.sum() % 2)
+
+
+def outline_point(C, c, p):
+    """Where the ray from c through p crosses the polygon C (all x, z)."""
+    d = np.array(p) - c
+    best = None
+    for a_, b_ in zip(C, np.roll(C, -1, axis=0)):
+        e = b_ - a_
+        den = d[0] * e[1] - d[1] * e[0]
+        if abs(den) < 1e-12:
+            continue
+        t = ((a_[0] - c[0]) * e[1] - (a_[1] - c[1]) * e[0]) / den
+        u = ((a_[0] - c[0]) * d[1] - (a_[1] - c[1]) * d[0]) / den
+        if t > 0 and 0 <= u <= 1 and (best is None or t < best):
+            best = t
+    return c + d * best if best is not None else np.array(p)
+
+
+def eye_texture(rgb, iris_angle, front_top, n=256):
+    """An eyeball texture for a UV sphere: sclera, an iris of the given colour around the front
+    pole (iris_angle radians wide from it), a pupil, a darker ring at the iris's edge."""
+    rng = np.random.default_rng(7)
+    theta = (np.arange(n) + 0.5) / n * math.pi              # angle from the pole at v = 0
+    if front_top:
+        theta = theta[::-1]                                  # the front pole is at v = 1
+    T = np.repeat(theta[:, None], n, 1)
+    streak = 0.85 + 0.3 * np.repeat(rng.random(n)[None, :], n, 0)
+    iris = np.clip(np.array(rgb), 0.03, 0.95)
+    sclera = np.array([0.74, 0.72, 0.70])
+    img = np.empty((n, n, 4), np.float32)
+    img[..., 3] = 1
+    t = T / iris_angle
+    col = np.where((t < 1)[..., None], iris * streak[..., None], sclera)
+    ring = smoothstep(0.75, 1.0, t) * (t < 1)
+    col = col * (1 - 0.55 * ring[..., None])
+    col = np.where((t < 0.38)[..., None], 0.03, col)                       # pupil
+    col = col * (1 - 0.35 * smoothstep(1.0, 1.25, t)[..., None] * (t >= 1)[..., None]) + \
+        sclera * 0.35 * smoothstep(1.0, 1.25, t)[..., None] * (t >= 1)[..., None]   # soft limbus into the white
+    img[..., :3] = col
+    return img
+
+
+def concept_iris_rgb():
+    """The iris colour in the concept picture, from facepaint's landmarks (<name>-face.json):
+    the render's lighting greys it. None without them."""
+    fj = os.path.join(mdir, f"{name}-face.json")
+    pic = next((os.path.join(mdir, f"{b}{e}") for b in ("concept", "look-concept")
+                for e in (".png", ".jpg", ".jpeg", ".webp") if os.path.isfile(os.path.join(mdir, f"{b}{e}"))), None)
+    if not (os.path.isfile(fj) and pic):
+        return None
+    try:
+        L = json.load(open(fj))["concept"]
+        img = bpy.data.images.load(pic)
+        W, H = img.size
+        px = np.array(img.pixels[:], np.float32).reshape(H, W, 4)[::-1, :, :3]   # rows top-down
+        bpy.data.images.remove(img)
+        cols = []
+        for ci, ei in ((468, (469, 471)), (473, (474, 476))):
+            cu, cv = L[ci]
+            r = abs(L[ei[0]][0] - L[ei[1]][0]) / 2 * W
+            yy, xx = np.mgrid[0:H, 0:W]
+            dd = np.hypot(xx - cu * W, yy - cv * H)
+            ring = (dd > 0.35 * r) & (dd < 0.8 * r)          # the iris, not the pupil or the edge
+            if ring.sum() >= 4:
+                cols.append(px[ring].mean(0))
+        return np.mean(cols, axis=0) if cols else None
+    except Exception as e:   # noqa: BLE001  any trouble: use the render's colour
+        log(f"concept iris colour: {e}")
+        return None
+
+
+def make_eyes(body, face):
+    """Cut the painted eyes open along the landmarker's outlines and put eyeballs behind them:
+    a white, an iris in the colour found on the face, a pupil. They follow the head; blink
+    closes the lids over them. Returns the eyeball vertex indices, or None."""
+    import bmesh
+    eyes = (face.get("fl") or {}).get("_eyes") or {}
+    head = body.vertex_groups.get("Head")
+    if len(eyes) != 2 or head is None:
+        log("no eye outlines from the face landmarker; the eyes stay painted")
+        return None
+    bm = bmesh.new()
+    bm.from_mesh(body.data)
+    bvh = BVHTree.FromBMesh(bm)
+    lo_y = min(v.co.y for v in bm.verts) - 1
+    rgb = concept_iris_rgb()
+    from_concept = rgb is not None
+    if rgb is None:
+        rgb = np.mean([e["rgb"] for e in eyes.values()], axis=0)
+    mat_i = len(body.data.materials)
+    balls, widths = [], []
+    for side, e in eyes.items():
+        C = np.array(e["contour"], float)
+        c = C.mean(0)
+        C[:, 1] = c[1] + (C[:, 1] - c[1]) * 1.2   # the landmarker's outline runs a little inside the lids
+        w = float(np.ptp(C[:, 0]))
+        hit = bvh.ray_cast(Vector((c[0], lo_y, c[1])), Vector((0, 1, 0)))
+        if hit[0] is None or w <= 0:
+            continue
+        ys = hit[0].y
+        # every face touching the inside of the outline goes, then the hole's edge (all outside
+        # it) is pulled onto the outline: one clean almond, no slivers of skin left in it
+        near = [v for v in bm.verts if abs(v.co.x - c[0]) < w and abs(v.co.z - c[1]) < w
+                and abs(v.co.y - ys) < 0.4 * w]
+        ins = {v for v in near if inside_polygon(C, v.co.x, v.co.z)}
+        dead = list({f for v in ins for f in v.link_faces if f.normal.y < 0.3})
+        if len(dead) < 3:
+            continue
+        rim = {v for f in dead for v in f.verts} - ins
+        bmesh.ops.delete(bm, geom=dead, context="FACES_ONLY")
+        bmesh.ops.delete(bm, geom=[v for v in ins if v.is_valid and not v.link_faces], context="VERTS")
+        for v in rim:
+            if v.is_valid and v.is_boundary:
+                q = outline_point(C, c, (v.co.x, v.co.z))
+                v.co.x, v.co.z = float(q[0]), float(q[1])
+        # a lens rather than a ball: wide enough to fill the corners, shallow so it stays
+        # behind the lids and cheek around the opening
+        R, ry = 0.52 * w, 0.32 * w
+        # push it back until no part outside the opening comes through the skin (TRELLIS lids
+        # and cheeks often slope back steeply under the eye)
+        cy = ys + 0.92 * ry
+        need = 0.0
+        for th in np.linspace(0, 2 * math.pi, 48, endpoint=False):
+            for rr in (0.35, 0.55, 0.75, 0.9):
+                px_, pz_ = c[0] + R * rr * math.cos(th), c[1] + R * rr * math.sin(th)
+                if inside_polygon(C, px_, pz_):
+                    continue
+                front = cy - ry * math.sqrt(max(0.0, 1 - rr * rr))
+                h = bvh.ray_cast(Vector((px_, lo_y, pz_)), Vector((0, 1, 0)))
+                if h[0] is not None and h[0].y > ys - 0.5 * w:   # the skin there, not a fringe of hair in front
+                    need = max(need, h[0].y + 0.03 * w - front)
+        cy += min(need, 0.6 * w)
+        balls.append((Vector((c[0], cy, c[1])), R, e, ry))
+        widths.append(w)
+    if len(balls) != 2:
+        bm.free()
+        log("couldn't cut both eyes open; the eyes stay painted")
+        return None
+    bm.verts.ensure_lookup_table()
+    n0 = len(bm.verts)
+    dl = bm.verts.layers.deform.verify()
+    front_vs = []
+    for center, R, e, ry in balls:
+        r = bmesh.ops.create_uvsphere(bm, u_segments=24, v_segments=16, radius=1.0, calc_uvs=True,
+                                      matrix=Matrix.Rotation(math.radians(90), 4, "X"))
+        for v in r["verts"]:
+            v.co = Vector((center.x + v.co.x * R, center.y + v.co.y * ry, center.z + v.co.z * R))
+            v[dl][head.index] = 1.0
+        for f in {f for v in r["verts"] for f in v.link_faces}:
+            f.material_index = mat_i
+            f.smooth = True
+        front_vs.append(min(r["verts"], key=lambda v: v.co.y))
+    uvl = bm.loops.layers.uv.active
+    front_top = np.mean([l[uvl].uv.y for v in front_vs for l in v.link_loops]) > 0.5
+    n1 = len(bm.verts)
+    bm.to_mesh(body.data)
+    body.data.update()
+    bm.free()
+    R = balls[0][1]
+    # the render's shading greys the iris: bring its colour back up (the concept's is as drawn)
+    grey = float(np.mean(rgb))
+    if from_concept:
+        pass
+    else:
+        rgb = grey + (rgb - grey) * 2.0
+        rgb = np.clip(rgb * (0.42 / max(float(np.mean(rgb)), 0.05)), 0.03, 0.9)
+    if float(np.mean(rgb)) > 0.55:   # that's skin or a mask, not an iris (hidden by a fringe, say)
+        log("the iris colour looks like skin; using dark brown")
+        rgb = np.array([0.28, 0.18, 0.11])
+    ri = float(np.clip(np.mean([e["iris"][2] for _, _, e, _ in balls]), 0.14 * np.mean(widths), 0.3 * np.mean(widths)))
+    img = bpy.data.images.new("eyes", 256, 256, alpha=False)
+    img.pixels.foreach_set(eye_texture(rgb, math.asin(min(ri / R, 0.9)), front_top).ravel())
+    img.pack()
+    mat = bpy.data.materials.new("eyes")
+    mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = nt.nodes.get("Principled BSDF")
+    tn = nt.nodes.new("ShaderNodeTexImage")
+    tn.image = img
+    nt.links.new(tn.outputs["Color"], bsdf.inputs["Base Color"])
+    bsdf.inputs["Roughness"].default_value = 0.25
+    body.data.materials.append(mat)
+    log(f"eyes cut open: eyeballs {R * 200:.1f} cm across, iris colour "
+        + ",".join(f"{v:.2f}" for v in rgb))
+    return np.arange(n0, n1)
 
 
 def open_mouth(body, face):
@@ -483,6 +684,7 @@ def open_mouth(body, face):
 if face:
     if FACE_CUTS:
         subdivide_face(body, face, FACE_CUTS)
+    eyeballs = make_eyes(body, face) if FACE_CUTS and not a.no_expressions else None
     slit = open_mouth(body, face) if FACE_CUTS else None
     V = np.array([v.co[:] for v in body.data.vertices])   # head verts don't move in the T-pose
     m, d, pv = face["mouth"], face["d"], face["pivot"]
@@ -546,7 +748,7 @@ if face:
         drop = (V[:, 2] - newco[:, 2]).max()
         log(f"jaw-drop shape key: {moved:,} vertices, chin drops up to {drop * 100:.1f} cm")
         if not a.no_expressions:
-            make_expressions(body, V, newco - V, face, hw if head_g else None)
+            make_expressions(body, V, newco - V, face, hw if head_g else None, eyeballs)
 
 # ------------------------------------------------------------ stand on the floor
 # VRM apps put y = 0 on the floor and scale animation hip movement by the rest hips height,

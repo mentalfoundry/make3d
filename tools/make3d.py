@@ -19,6 +19,7 @@ Examples:
   make3d --raw ~/3d/out/hero/raw.glb --name hero   # redo only the Blender steps
 
 Output: ~/3d/out/<name>/  (concept.png, raw.glb, <name>.glb/.fbx/.blend, preview.png)
+Characters get the concept's face painted on after rigging (facepaint.py; --no-facepaint skips it).
 """
 import argparse, os, re, shutil, subprocess, sys, time
 
@@ -95,15 +96,20 @@ def log(msg):
     print(f"\n== {msg}", flush=True)
 
 
-def blender(script, *args):
+def blender(script, *args, optional=False):
     cmd = [BLENDER, "-b", "--factory-startup", "--python-exit-code", "1",
            "--python", os.path.join(TOOLS, script), "--", *args]
     r = subprocess.run(cmd, capture_output=True, text=True)
     for line in r.stdout.splitlines():
-        if line.startswith(("[gameready", "[rig", "GAMEREADY", "RIG_DONE", "PREVIEW_STATS")):
+        if line.startswith(("[gameready", "[rig", "[face", "GAMEREADY", "RIG_DONE", "FACE_DONE", "PREVIEW_STATS")):
             print("  " + line)
     if r.returncode != 0:
+        if optional:   # a nice-to-have step: say why and carry on
+            why = [l for l in (r.stdout + r.stderr).splitlines() if l.strip()][-1:] or ["?"]
+            log(f"{script} skipped: {why[0][:200]}")
+            return False
         sys.exit(f"{script} failed:\n{(r.stdout + r.stderr)[-3000:]}")
+    return True
 
 
 def main():
@@ -139,6 +145,8 @@ def main():
     ap.add_argument("--tris", type=int, help="triangle budget (default 30000)")
     ap.add_argument("--tex", type=int, help="texture size (default 2048)")
     ap.add_argument("--no-rig", action="store_true")
+    ap.add_argument("--no-facepaint", action="store_true",
+                    help="keep TRELLIS's face (by default the concept's face is painted on: sharp eyes, brows, lips)")
     a = ap.parse_args()
     if not a.description and not a.image and not a.raw:
         ap.error("give a description, --image or --raw")
@@ -166,7 +174,7 @@ def main():
     rig = not a.prop and not a.no_rig
     res = a.resolution or (512 if a.prop else 1024)
     secs = {"concept": 35 if makes_concept else 0, "trellis": 0 if a.raw else {512: 300, 1024: 540}.get(res, 600),
-            "game": 240, "rig": 150 if rig else 5, "preview": 20}
+            "game": 240, "rig": 160 if rig else 5, "preview": 20}
     starts, acc = {}, 0
     for k, v in secs.items():
         starts[k], acc = acc, acc + v
@@ -237,6 +245,9 @@ def main():
         phase("rig", "rigging")
         blender("rig.py", final, out, "--name", name)
         final = os.path.join(out, f"{name}.glb")
+        if not a.no_facepaint:
+            log("face: paint the concept's face on (eyes, brows, lips)")
+            blender("facepaint.py", out, "--name", name, optional=True)
     else:
         for ext in ("glb", "fbx", "blend"):
             shutil.copy(os.path.join(game_dir, f"{name}.{ext}"), out)
