@@ -34,6 +34,10 @@ voice:
   sample_text: ""                 # what the sample says (default: a short greeting)
 
 model:
+  body: generated                 # generated: TRELLIS makes the whole shape from the picture (any
+                                  # character, ~15 min). human: a template human body shaped and
+                                  # painted to match it (people only; realistic, real eyes, teeth
+                                  # and face shapes, looks swap clothes; ~2 min)
   source: prompt                  # prompt | art (your own picture, via art3d) | existing (out/<name>)
   prompt: >
     young woman, short silver bob, oversized green hoodie, black leggings, white sneakers
@@ -44,9 +48,9 @@ model:
   seed: null
 
 # Expressions baked into the .vrm (VRM 1.0 preset names; Utsuwa also maps VRM 0.x names).
-# make3d faces are painted onto the mesh, so these are smooth deformations placed with
-# MediaPipe face landmarks: blink squashes the eye area, happy curves the lip line up, etc.
-# Glasses or a mask that are part of the face mesh bend with the brows.
+# generated bodies: the face is painted onto the mesh, so these are smooth deformations placed
+# with MediaPipe face landmarks (glasses or a mask that are part of the face bend with the brows).
+# human bodies: made from the ARKit face shapes and visemes; the eyes also follow a gaze.
 expressions:
   enabled: true                   # false = jaw only (aa), no blink or moods
   # always made when enabled:
@@ -54,9 +58,10 @@ expressions:
   #   mouth:   aa, ih, ou, ee, oh
   #   eyes:    blink, blinkLeft, blinkRight
 
-looks:                            # extra outfits: Flux redraws the concept picture in the new
-  - id: summer                    # outfit, make3d rebuilds it. Utsuwa warns if the height
-    prompt: "a white summer dress and sandals"   # differs by more than 20 %.
+looks:                            # extra outfits. generated: Flux redraws the concept picture in the
+  - id: summer                    # new outfit, make3d rebuilds it. human: the same body and face
+    prompt: "a white summer dress and sandals"   # with library clothes picked for the prompt.
+                                  # Utsuwa warns if a look's height differs by more than 20 %.
 
 # Animations (.vrma) via makevrma (NVIDIA Kimodo SOMA, text-to-motion on this GPU), written to
 # out/<name>/voice-animations/ with makevrm's hand-keyed clips, which fill any state or gesture

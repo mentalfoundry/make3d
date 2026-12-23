@@ -161,6 +161,42 @@ It saves the `.blend` and re-exports the `.glb` and `.fbx`; run `makevrm` again 
 avatar. Works best when the concept shows the face clearly: a fringe or a mask over the
 eyes leaves them as they were.
 
+### Template humans: `--body human`
+
+TRELLIS guesses a whole character from one picture, so people come out soft and a little
+cartoony however many polygons they get: the face is a few cells of its grid, and hair,
+clothes and eyes are one fused shell. `--body human` builds people the way character
+artists start them, from a template body, here MakeHuman's (the MPFB add-on, installed by
+`setup.sh` with MakeHuman's CC0 assets):
+
+```sh
+make3d "a woman in her 30s with short red hair, jeans and a green jacket" --body human
+make3d --image my-concept.png --name ana --body human
+make3d --rebuild --name ana --body human     # after editing out/ana/human-spec.json
+```
+
+1. **Reading the concept.** The vision model reads sex, age, build, height, ancestry, hair
+   and outfit; skin, iris and hair colours are measured from the picture. Flux redraws the
+   face as a sharp, front-on close-up (`face.png`): a full-body concept gives the face about
+   100 pixels. All of it lands in `human-spec.json`, which you can edit.
+2. **The body.** MakeHuman's sliders set the body; about 50 face sliders (head shape, eyes,
+   nose, mouth, chin, cheeks, brows) are solved so the model's face landmarks match the
+   portrait's (typically to about 1-1.5 mm).
+3. **The face.** The front of the face gets its own 2048px texture painted from the portrait
+   (warped landmark by landmark, its colour eased into the body's skin at the edges); the rest
+   of the skin takes the portrait's tone.
+4. **Everything separate.** Eyes, teeth, tongue and eyelashes are their own meshes; hair and
+   clothes come from MakeHuman's library (about ten haircuts, a dozen outfits and six pairs
+   of shoes for now), fitted to the body and recoloured.
+5. **A face that moves.** The 52 ARKit face shapes and the Oculus visemes, carried onto the
+   eyes, teeth, tongue and lashes; a Mixamo-named skeleton in a T-pose.
+
+About 2 minutes from a picture (TRELLIS characters take 10-20). `makevrm` turns them into
+voice avatars with real mouth shapes and eyes that follow a gaze; in character packs set
+`model.body: human`, and looks keep the same body and face in other library clothes.
+Limits for now: people only, and clothes and hair are the library's nearest match, not the
+concept's (a gown comes out as the closest outfit in the library).
+
 ### Styles: `--style`
 
 The model looks like its concept image: TRELLIS copies the concept's shapes and colours.
@@ -772,6 +808,11 @@ Open WebUI under **Workspace › Models › edit a model › Voice avatar**. In 
 the model in the library and press **Make voice avatar**. The `.vrm` should also load in other
 VRM 1.0 apps, but only Open WebUI's checks have been run on it.
 
+- **Template humans** (`make3d --body human`) go through `human_vrm.py`: they already have
+  a T-pose and the ARKit face shapes, so `aa`/`ih`/`ou`/`ee`/`oh` are the visemes (teeth and
+  tongue move with the lips), the moods are ARKit mixes, and `lookUp/Down/Left/Right` turn the
+  eyes, so the avatar's gaze can follow the camera. Textures go in as JPEG (about 7 MiB).
+  The points below are about TRELLIS characters.
 - **T-pose rest.** VRM players expect a T-pose and put the arms down themselves, so the
   arms are raised into a T-pose, and that becomes the rest pose. The model's own `.glb`/`.fbx` stay in A-pose.
 - **Mouth.** TRELLIS meshes have no separate lips or mouth inside, so the mouth is a jaw
@@ -1109,6 +1150,12 @@ If the service should keep running while you're logged out, run
 | `rig.py` | Blender | Skeleton, finger detection, skin weights, export |
 | `makevrm.py` | system Python | Rigged model → Open WebUI voice avatar (the `makevrm` command) |
 | `vrm_export.py` | Blender | T-pose rest, feet on the floor, face expressions, VRM 1.0 humanoid, check render |
+| `human_spec.py` | venv | `--body human`: concept → `human-spec.json` (vision model, measured colours, face portrait) |
+| `human_build.py` | Blender + MPFB | `--body human`: spec → template human (body, face fit and paint, hair, clothes, face shapes, T-pose) |
+| `human_vrm.py` | Blender | Template human → VRM (ARKit/viseme expressions, lookAt) |
+| `vrmpack.py` | any Python | Shared VRM pieces: bone map, meta, GLB packing |
+| `facepaint.py` | Blender | Paints the concept's face onto a TRELLIS model's texture (the `facepaint` command) |
+| `face_warp.py` | venv | Landmark-by-landmark warp of one face onto another picture of a face |
 | `face_landmarks.py` | venv | MediaPipe face landmarker on a close-up render (eyelids, brows, lips) |
 | `makevrma.py` | system Python | Text → `.vrma` via Kimodo (the `makevrma` command) |
 | `vrma_preview.py` | system Python + Firefox | Plays `.vrma` / expressions on a VRM with three-vrm, contact sheet |

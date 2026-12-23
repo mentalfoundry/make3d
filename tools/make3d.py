@@ -17,9 +17,16 @@ Examples:
   make3d "a ranger" --lora inkwash       # a style LoRA trained with charlora
   make3d --image my-concept.png --name hero   # start from your own image
   make3d --raw ~/3d/out/hero/raw.glb --name hero   # redo only the Blender steps
+  make3d "a woman in her 30s with short red hair" --body human   # a template human (below)
 
 Output: ~/3d/out/<name>/  (concept.png, raw.glb, <name>.glb/.fbx/.blend, preview.png)
 Characters get the concept's face painted on after rigging (facepaint.py; --no-facepaint skips it).
+
+--body human: instead of TRELLIS guessing the whole shape, a MakeHuman template body is shaped to
+the concept (human_spec.py reads it, human_build.py builds it): real anatomy, a mesh made to
+bend, separate eyes, teeth, tongue, hair and clothes, the ARKit face shapes and visemes, and the
+concept's face fitted and painted on. People only; clothes and hair come from a small library
+for now. Output as usual, plus human-spec.json (edit it and rerun with --rebuild) and face.png.
 """
 import argparse, os, re, shutil, subprocess, sys, time
 
@@ -145,10 +152,18 @@ def main():
     ap.add_argument("--tris", type=int, help="triangle budget (default 30000)")
     ap.add_argument("--tex", type=int, help="texture size (default 2048)")
     ap.add_argument("--no-rig", action="store_true")
+    ap.add_argument("--body", choices=["generated", "human"], default="generated",
+                    help="generated: TRELLIS makes the whole shape (any character; default). human: a template "
+                         "human body shaped and painted to match the concept (people; realistic)")
+    ap.add_argument("--rebuild", action="store_true",
+                    help="--body human: build again from the existing human-spec.json (after editing it)")
     ap.add_argument("--no-facepaint", action="store_true",
                     help="keep TRELLIS's face (by default the concept's face is painted on: sharp eyes, brows, lips)")
     a = ap.parse_args()
-    if not a.description and not a.image and not a.raw:
+    human = a.body == "human"
+    if human and (a.prop or a.raw):
+        ap.error("--body human makes people: not with --prop or --raw")
+    if not a.description and not a.image and not a.raw and not (human and a.rebuild and a.name):
         ap.error("give a description, --image or --raw")
     p = PRESETS.get(a.preset, {})
     a.prop = a.prop or p.get("kind") == "prop"
@@ -170,18 +185,21 @@ def main():
     t0 = time.time()
 
     # Progress: each phase's share of the time, from typical runs on the development machine
-    makes_concept = not a.raw and not a.image
+    makes_concept = not a.raw and not a.image and not (human and a.rebuild)
     rig = not a.prop and not a.no_rig
     res = a.resolution or (512 if a.prop else 1024)
-    secs = {"concept": 35 if makes_concept else 0, "trellis": 0 if a.raw else {512: 300, 1024: 540}.get(res, 600),
-            "game": 240, "rig": 160 if rig else 5, "preview": 20}
+    if human:
+        secs = {"concept": 35 if makes_concept else 0, "spec": 0 if a.rebuild else 40, "build": 20, "preview": 20}
+    else:
+        secs = {"concept": 35 if makes_concept else 0, "trellis": 0 if a.raw else {512: 300, 1024: 540}.get(res, 600),
+                "game": 240, "rig": 160 if rig else 5, "preview": 20}
     starts, acc = {}, 0
     for k, v in secs.items():
         starts[k], acc = acc, acc + v
     phase = lambda k, msg: progress.report(starts[k] / acc, msg)
 
     # 1. Concept image
-    if a.raw:
+    if a.raw or (human and a.rebuild):
         pass
     elif a.image:
         concept = os.path.join(out, "concept" + os.path.splitext(a.image)[1].lower())
@@ -216,6 +234,9 @@ def main():
         phase("concept", "drawing the concept")
         open(concept, "wb").write(make(a.seed))
         print(f"  {concept}")
+
+    if human:
+        return make_human(a, name, out, t0, None if a.rebuild else concept, phase)
 
     # 2. Image -> 3D
     raw = os.path.join(out, "raw.glb")
@@ -264,6 +285,47 @@ def main():
     print(f"  model:   {out}/{name}.glb  (also .fbx, .blend)")
     print(f"  preview: {out}/preview.png")
     print(f"  open:    {BLENDER} --python {TOOLS}/open_in_blender.py -- {out}/{name}.glb")
+
+
+VENV_PY = os.path.join(HOME3D, "venv", "bin", "python")
+
+
+def make_human(a, name, out, t0, concept, phase):
+    """--body human: read the concept into a spec, build the template human, preview."""
+    spec = os.path.join(out, "human-spec.json")
+    if concept:
+        log("reading the concept: body, hair, colours; a front-on face portrait")
+        phase("spec", "reading the concept")
+        cmd = [VENV_PY, os.path.join(TOOLS, "human_spec.py"), concept, spec,
+               "--face", os.path.join(out, "face.png")]
+        if a.description:
+            cmd += ["--desc", a.description]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode != 0:
+            sys.exit(f"human_spec.py failed:\n{(r.stdout + r.stderr)[-2000:]}")
+        print("  " + r.stdout.strip().splitlines()[-1])
+    elif not os.path.isfile(spec):
+        sys.exit(f"no {spec} to rebuild from")
+    log("template human: body, face fit and paint, hair, clothes, face shapes")
+    phase("build", "building the body")
+    r = subprocess.run([BLENDER, "-b", "--factory-startup", "--python-exit-code", "1",
+                        "--python", os.path.join(TOOLS, "human_build.py"), "--", out, "--spec", spec,
+                        "--name", name], capture_output=True, text=True)
+    for line in r.stdout.splitlines():
+        if line.startswith(("[human", "HUMAN_DONE")):
+            print("  " + line)
+    if r.returncode != 0 or "HUMAN_DONE" not in r.stdout:
+        sys.exit(f"human_build.py failed:\n{(r.stdout + r.stderr)[-3000:]}")
+    final = os.path.join(out, f"{name}.glb")
+    phase("preview", "preview render")
+    blender("preview.py", final, os.path.join(out, "preview.png"), "512")
+    for f in os.listdir(out):
+        if f.startswith("preview-") and f.endswith(".png"):
+            os.remove(os.path.join(out, f))
+    log(f"done in {(time.time() - t0) / 60:.1f} min")
+    print(f"  model:   {out}/{name}.glb  (also .fbx, .blend)")
+    print(f"  spec:    {spec}  (edit and rerun with --rebuild --name {name} --body human)")
+    print(f"  preview: {out}/preview.png")
 
 
 if __name__ == "__main__":

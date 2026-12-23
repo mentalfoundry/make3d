@@ -18,6 +18,11 @@ import urllib.error, urllib.parse, urllib.request
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TOOLS)
 OUT = os.path.join(ROOT, "out")
+
+
+def is_rigged(name):
+    """A rigged character: rig.py leaves <name>-joints.json, human_build.py <name>-human.json."""
+    return any(os.path.isfile(os.path.join(OUT, name, f"{name}-{k}.json")) for k in ("joints", "human"))
 PORTAL_OUT = os.path.join(OUT, "portal")
 JOBS_DIR = os.path.join(PORTAL_OUT, "jobs")
 UPLOADS = os.path.join(PORTAL_OUT, "uploads")
@@ -287,14 +292,14 @@ def build_job(tool, form, job_id):
         opt("tris", "--tris", int, 500, 500000)
         opt("tex", "--tex", int, 256, 8192, choices=[512, 1024, 2048, 4096])
         flag("no_rig", "--no-rig")
+        opt("body", "--body", choices=["generated", "human"])
         style_args()
         st = _s(form, "style_text") or _s(form, "style")
         return "make3d", args, f"3D: {desc}" + (f" ({styles.label(st)})" if st and st != styles.DEFAULT else ""), name
     if tool == "makevrm":   # a rigged model in the library -> Open WebUI voice avatar
         name = _s(form, "name", required=True)
         if not re.fullmatch(r"[\w-]+", name) or name in NAMED_DIRS or \
-                not os.path.isfile(os.path.join(OUT, name, f"{name}.blend")) or \
-                not os.path.isfile(os.path.join(OUT, name, f"{name}-joints.json")):
+                not os.path.isfile(os.path.join(OUT, name, f"{name}.blend")) or not is_rigged(name):
             raise BadRequest("voice avatars are made from rigged characters in the library")
         args.append(name)
         opt("mouth", "--mouth", float, 0.3, 2)
@@ -325,6 +330,10 @@ def build_job(tool, form, job_id):
                 and not os.path.basename(p).startswith("art."):
             raise BadRequest(f"give it a new name: redrawing into '{name}' would replace its art.png")
         image = p if src else _save_upload(form["art"], up_dir, "art")
+        if _s(form, "body") == "human" and mode != "object":   # a template human: no redraw needed
+            args += ["--image", image, "--name", name, "--body", "human"]
+            opt("seed", "--seed", int, 0, 2 ** 31)
+            return "make3d", args, f"Template human from {os.path.basename(image)}", name
         kind = "prop" if mode == "object" else "character"
         presets = [k for k, v in PRESETS.items() if v["kind"] == kind]
         if mode == "pose":
@@ -702,6 +711,7 @@ def build_2d(form, up_dir, args, opt, flag):
 DEFAULT_SECS = {"makeimage": 35, "makeimage:edit": 65, "makeimage:lora": 40, "makeimage:zimage": 62,
                 "makeimage:chroma": 122, "makevideo": 70,
                 "makevideo:draft": 40, "makesound": 120, "makesound:music": 30, "make3d": 960,
+                "make3d:human": 110, "make3d:human:image": 75,
                 "make3d:prop": 650, "make3d:options": 35, "art3d": 910, "art3d:stop": 280,
                 "storyboard:new": 1800, "storyboard:frames": 110, "storyboard:render": 1800,
                 "storyboard:render:draft": 600, "storyboard:join": 20, "storyboard:join:draft": 15,
@@ -799,6 +809,8 @@ def job_kind(j):
             kind, size = "make3d:options", num("--options", 1)
         elif "--prop" in a:
             kind += ":prop"
+        elif val("--body", "") == "human":
+            kind += ":human" + (":image" if "--image" in a else "")
     elif t == "art3d":
         kind += ":stop" if "--stop" in a else ""
     elif t == "storyboard":
@@ -1515,8 +1527,7 @@ def pack_info(name, jobs):
               for j in jobs.list() if j["tool"] == "makepack" and j["outdir"] == name
               and j["status"] in ("queued", "running")]
     rigged = sorted(n for n in os.listdir(OUT) if n not in NAMED_DIRS and re.fullmatch(r"[\w-]+", n)
-                    and os.path.isfile(os.path.join(OUT, n, f"{n}.blend"))
-                    and os.path.isfile(os.path.join(OUT, n, f"{n}-joints.json")))
+                    and os.path.isfile(os.path.join(OUT, n, f"{n}.blend")) and is_rigged(n))
     return {"name": name, "config": cfg, "problems": makepack.problems(cfg), "files": files,
             "active": active, "parts": makepack.PARTS, "thumb": pack_thumb(name, cfg),
             "rigged": rigged, "templates": templates(),

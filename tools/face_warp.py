@@ -3,6 +3,7 @@
 
 Run with the 3d venv (MediaPipe, OpenCV):
   ~/3d/venv/bin/python face_warp.py CONCEPT.png RENDER.png OUT.png [--json OUT.json]
+  ~/3d/venv/bin/python face_warp.py --landmarks IMAGE...     # just the landmarks, as JSON
 
 Finds MediaPipe's 478 face landmarks on both pictures, splits the render's into triangles and
 moves each triangle of the concept's face onto it, so the concept's eyes, brows and lips land
@@ -17,6 +18,14 @@ MODELS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))
 # eyes, brows, nose and lips: the part that's always painted
 FEATURES = [70, 63, 105, 66, 107, 336, 296, 334, 293, 300, 33, 133, 145, 159, 263, 362, 374, 386,
             1, 4, 98, 327, 61, 291, 0, 17, 13, 14, 152]
+# the features one by one (--strict): eyes, brows, nose and lips, each its own small area
+PARTS = [[33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246],
+         [263, 249, 390, 373, 374, 380, 381, 382, 362, 398, 384, 385, 386, 387, 388, 466],
+         [70, 63, 105, 66, 107, 55, 65, 52, 53, 46],
+         [300, 293, 334, 296, 336, 285, 295, 282, 283, 276],
+         [168, 6, 197, 195, 5, 4, 1, 19, 94, 2, 98, 97, 326, 327, 294, 278, 344, 440, 275, 45, 220, 115, 48, 64],
+         [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267, 0, 37, 39, 40, 185]]
+GLASSES = [70, 63, 105, 66, 107, 336, 296, 334, 293, 300, 127, 356, 234, 454, 118, 347, 50, 280, 6]
 FACE_OVAL = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377,
              152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109]
 
@@ -48,6 +57,43 @@ def landmarks(path):
     return None
 
 
+def lin(c):
+    import numpy as np
+    c = np.asarray(c, np.float32) / 255
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
+def srgb8(c):
+    import numpy as np
+    c = np.clip(c, 0, 1)
+    return np.where(c <= 0.0031308, c * 12.92, 1.055 * c ** (1 / 2.4) - 0.055) * 255
+
+
+def composite(cv2, np, out, alpha, inner, base, face_w):
+    """The finished face texture: the base skin, shifted to the face's tone, with the warped face
+    over it. Away from the eyes, brows, nose and lips the face's low-frequency colour is replaced
+    by the skin's, so shading or tone differences fade out instead of ending at an edge.
+    Returns (BGRA uint8, {"skin_ratio": [r, g, b]}): the linear-light tone shift (RGB order) to
+    apply to the rest of the body's skin too."""
+    base = base.astype(np.float32)
+    core = (alpha > 0.6) & (inner < 0.5)
+    if core.sum() < 200:
+        core = alpha > 0.6
+    ratio = np.median(lin(out[core]), 0) / np.maximum(np.median(lin(base[core]), 0), 1e-4)   # BGR
+    base = srgb8(lin(base) * ratio)
+    sigma = face_w * 0.06
+    diff = (out - base) * alpha[..., None]
+    lowd = cv2.GaussianBlur(diff, (0, 0), sigma) / np.maximum(cv2.GaussianBlur(alpha, (0, 0), sigma), 1e-3)[..., None]
+    keep = np.clip(inner * 1.2, 0, 1)[..., None]            # the features keep their own colour
+    face = out - lowd * (1 - keep)
+    final = base * (1 - alpha[..., None]) + face * alpha[..., None]
+    # where the texture is used: the face, with a margin of plain (matching) skin around it
+    k = max(3, int(face_w * 0.08)) | 1
+    use = cv2.dilate((alpha > 0.02).astype(np.uint8), np.ones((k, k), np.uint8))
+    rgba = np.dstack([np.clip(final, 0, 255).astype(np.uint8), use * 255])
+    return rgba, {"skin_ratio": [round(float(v), 4) for v in ratio[::-1]]}
+
+
 def main():
     import cv2
     import numpy as np
@@ -56,6 +102,14 @@ def main():
     ap.add_argument("render")
     ap.add_argument("out")
     ap.add_argument("--json")
+    ap.add_argument("--strict", action="store_true",
+                    help="outside the eyes, brows, nose and lips paint only what's close to the render's "
+                         "colour (a template body's plain skin: keeps the concept's hair and shadows off)")
+    ap.add_argument("--glasses", action="store_true",
+                    help="with --strict: paint the whole band across the eyes, so glasses frames come along")
+    ap.add_argument("--base", help="the model's unlit skin seen from the same camera: OUT becomes a finished, "
+                                   "opaque face texture (the face over this skin, its colour eased into the "
+                                   "skin's towards the edges so there's no seam); alpha = where to use it")
     a = ap.parse_args()
     src = cv2.imread(a.concept, cv2.IMREAD_COLOR)
     dst = cv2.imread(a.render, cv2.IMREAD_COLOR)
@@ -110,32 +164,54 @@ def main():
     cv2.fillPoly(mask, [oval], 255)
     face_w = float(np.ptp(pd[FACE_OVAL][:, 0]))
     k = max(3, int(face_w * 0.06)) | 1
-    mask = cv2.erode(mask, np.ones((k, k), np.uint8))
-    mask = cv2.GaussianBlur(mask.astype(np.float32) / 255, (0, 0), face_w * 0.035)
+    # --strict: only the inner face; the outer cheeks are where hair shades a portrait
+    ke = max(3, int(face_w * (0.14 if a.strict else 0.06))) | 1
+    mask = cv2.erode(mask, np.ones((ke, ke), np.uint8))
+    mask = cv2.GaussianBlur(mask.astype(np.float32) / 255, (0, 0), face_w * (0.05 if a.strict else 0.035))
     alpha = np.clip(mask * cover, 0, 1)
     # Outside the features, paint only where the model already shows skin like the concept's:
     # hair that falls over the cheek or forehead on the model must not be painted with skin.
     # The eyes, brows, nose and lips are always painted (that's where the bake is worst).
     inner = np.zeros((H, W), np.uint8)
-    cv2.fillPoly(inner, [cv2.convexHull(np.round(pd[FEATURES]).astype(np.int32))], 255)
-    inner = cv2.GaussianBlur(cv2.dilate(inner, np.ones((k, k), np.uint8)).astype(np.float32) / 255, (0, 0), face_w * 0.03)
+    if a.strict:   # each feature on its own: a hull over all of them reaches the temples' hair
+        for part in PARTS:
+            cv2.fillPoly(inner, [cv2.convexHull(np.round(pd[part]).astype(np.int32))], 255)
+        if a.glasses:   # brows to cheekbones, temple to temple: where frames sit
+            cv2.fillPoly(inner, [cv2.convexHull(np.round(pd[GLASSES]).astype(np.int32))], 255)
+        kk = max(3, int(face_w * 0.04)) | 1
+        inner = cv2.GaussianBlur(cv2.dilate(inner, np.ones((kk, kk), np.uint8)).astype(np.float32) / 255,
+                                 (0, 0), face_w * 0.02)
+    else:
+        cv2.fillPoly(inner, [cv2.convexHull(np.round(pd[FEATURES]).astype(np.int32))], 255)
+        inner = cv2.GaussianBlur(cv2.dilate(inner, np.ones((k, k), np.uint8)).astype(np.float32) / 255,
+                                 (0, 0), face_w * 0.03)
     lab_o = cv2.cvtColor(np.clip(out, 0, 255).astype(np.uint8), cv2.COLOR_BGR2LAB).astype(np.float32)
     lab_r = cv2.cvtColor(dst, cv2.COLOR_BGR2LAB).astype(np.float32)
     sel = (mask > 0.5) & (inner < 0.1)
     if sel.sum() > 50:   # the two pictures' skin differs in lighting: compare after matching averages
         lab_o += lab_r[sel].mean(0) - lab_o[sel].mean(0)
     de = np.sqrt(((lab_o - lab_r) ** 2).sum(-1))
-    alike = 1 - np.clip((cv2.GaussianBlur(de, (0, 0), 3) - 28) / 18, 0, 1)
+    lo, span = (14, 12) if a.strict else (28, 18)
+    alike = 1 - np.clip((cv2.GaussianBlur(de, (0, 0), 3) - lo) / span, 0, 1)
+    if a.strict:   # a wide, soft edge: no line where the painting stops
+        alike = cv2.GaussianBlur(alike, (0, 0), face_w * 0.025)
     alpha *= np.maximum(inner, alike)
-    rgba = np.dstack([np.clip(out, 0, 255).astype(np.uint8), (alpha * 255).astype(np.uint8)])
+    extra = {}
+    if a.base:
+        rgba, extra = composite(cv2, np, out, alpha, inner, cv2.imread(a.base, cv2.IMREAD_COLOR), face_w)
+    else:
+        rgba = np.dstack([np.clip(out, 0, 255).astype(np.uint8), (alpha * 255).astype(np.uint8)])
     cv2.imwrite(a.out, rgba)
     if a.json:
         json.dump({"concept": ls, "render": ld, "concept_size": [src.shape[1], src.shape[0]], "render_size": [W, H]},
                   open(a.json, "w"))
-    return {"ok": True, "face_px": round(face_w)}
+    return {"ok": True, "face_px": round(face_w), **extra}
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--landmarks":   # face_warp.py --landmarks IMG...: {path: [[u, v]...] or null}
+        print(json.dumps({p: landmarks(p) for p in sys.argv[2:]}))
+        sys.exit(0)
     try:
         print(json.dumps(main()))
     except Exception as e:

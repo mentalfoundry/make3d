@@ -81,6 +81,30 @@ for m in "pose_landmarker/pose_landmarker_heavy/float16/latest/pose_landmarker_h
     [ -s "$f" ] || { say "model: $(basename "$m")"; curl -fL --progress-bar -o "$f" "$mp/$m"; }
 done
 
+# 3a. Template humans (make3d --body human): the MPFB add-on (MakeHuman for Blender, GPL) and
+# MakeHuman's CC0 assets: skins, eyes, hair, clothes, and the ARKit face units and visemes
+MPFB_VER=2.0.18
+MPFB_SHA=c075b3e9b94b8e5556a5f03f4653602d02ea306de08126e8f55ed6dee28a2dad
+MPFB_USER="$HOME/.config/blender/$BLENDER_SERIES/extensions/.user/user_default/mpfb/data"
+mkdir -p "$APPS/dl/mpfb"
+if [ ! -d "$HOME/.config/blender/$BLENDER_SERIES/extensions/user_default/mpfb" ]; then
+    say "MPFB $MPFB_VER: downloading and installing into Blender"
+    zip="$APPS/dl/mpfb/mpfb-$MPFB_VER.zip"
+    curl -fsSL -o "$zip" "https://extensions.blender.org/download/sha256:$MPFB_SHA/add-on-mpfb-v$MPFB_VER.zip"
+    echo "$MPFB_SHA  $zip" | sha256sum -c - >/dev/null
+    "$BLENDER_DIR/blender" -b --factory-startup --command extension install-file -r user_default -e "$zip" >/dev/null
+fi
+mkdir -p "$MPFB_USER"
+for pack in "asset_packs/makehuman_system_assets/makehuman_system_assets_cc0.zip:skins" \
+            "functional/faceunits01.zip:targets/faceunits" "functional/visemes02.zip:targets/visemes"; do
+    url="https://files.makehumancommunity.org/${pack%%:*}"; marker="$MPFB_USER/${pack##*:}"
+    if [ ! -d "$marker" ]; then
+        say "MakeHuman assets: $(basename "$url")"
+        curl -fL --progress-bar -o "$APPS/dl/mpfb/$(basename "$url")" "$url"
+        (cd "$MPFB_USER" && unzip -qo "$APPS/dl/mpfb/$(basename "$url")")
+    fi
+done
+
 # 3b. Video models (optional)
 if [ "$IMAGES" = 1 ]; then
     # makeimage --model zimage / chroma (Z-Image's text encoder is Lemonade's Qwen3-4B for Flux)

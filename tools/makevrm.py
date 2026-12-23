@@ -6,6 +6,10 @@ the arms re-posed into the T-pose VRM players expect, feet on the floor, face ex
 (blink, happy/angry/sad/relaxed/surprised, and the aa/ih/ou/ee/oh mouth shapes) and the
 VRM humanoid bone map. Takes a few seconds.
 
+Template humans (make3d --body human) go through human_vrm.py instead: they already have a
+T-pose and the ARKit face shapes and visemes, so their expressions are those (teeth and tongue
+move with the mouth) and their eyes can follow a gaze (lookUp/Down/Left/Right).
+
 It also writes body animations to <name>/voice-animations/ (tools/vrma.py): idle, listening
 and speaking clips, so the avatar visibly changes state in a call (without them Open WebUI
 plays the same built-in idle for all three), and gestures the chat model can play: wave, nod,
@@ -62,8 +66,10 @@ def main():
     t0 = time.time()
     print(f"== voice avatar for {name}", flush=True)
     progress.report(0.05, "making the VRM")
+    human = os.path.isfile(os.path.join(d, f"{name}-human.json"))
+    script = "human_vrm.py" if human else "vrm_export.py"
     cmd = [BLENDER, "-b", "--factory-startup", "--python-exit-code", "1",
-           "--python", os.path.join(TOOLS, "vrm_export.py"), "--", d, "--name", name,
+           "--python", os.path.join(TOOLS, script), "--", d, "--name", name,
            "--mouth", str(a.mouth), "--author", a.author] + (["--no-mouth"] if a.no_mouth else []) \
         + (["--no-expressions"] if a.no_expressions else [])
     r = subprocess.run(cmd, capture_output=True, text=True)
@@ -72,7 +78,7 @@ def main():
             print("  " + line, flush=True)
     if r.returncode != 0:
         err = [l for l in (r.stdout + r.stderr).splitlines() if l.strip() and not l.startswith(("Fra:", "Blender"))]
-        sys.exit("vrm_export.py failed:\n" + "\n".join(err[-25:]))
+        sys.exit(f"{script} failed:\n" + "\n".join(err[-25:]))
     anims = None
     if not a.no_animations:
         progress.report(0.95, "body animations")

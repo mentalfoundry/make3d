@@ -28,6 +28,7 @@ import argparse, json, os, re, shutil, struct, subprocess, sys, time
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
 import progress  # noqa: E402
+BLENDER = os.environ.get("BLENDER") or os.path.expanduser("~/apps/blender/blender")
 import vrma  # noqa: E402
 
 HOME3D = os.path.dirname(TOOLS)
@@ -125,6 +126,8 @@ def problems(cfg):
         errs.append("model: describe the character")
     if m.get("source") == "art" and not (m.get("image") or "").strip():
         errs.append("model: pick the picture to build from")
+    if m.get("body") not in (None, "", "generated", "human"):
+        errs.append("model.body must be generated or human")
     if m.get("source") not in (None, "prompt", "art", "existing"):
         errs.append("model.source must be prompt, art or existing")
     return errs
@@ -143,9 +146,12 @@ def plan(cfg, name, parts=None, rebuild_model=False, rebuild_looks=False, clips=
     if clips:
         cl = [c for c in cl if c["id"] in clips]
     v = cfg.get("voice") or {}
-    t = {"model": 1 if src == "existing" or (built(name) and not rebuild_model) else (910 if src == "art" else 960),
+    human = m.get("body") == "human"
+    new_model = 110 if human else (910 if src == "art" else 960)
+    new_look = 30 if human else 540
+    t = {"model": 1 if src == "existing" or (built(name) and not rebuild_model) else new_model,
          "vrm": 15,
-         "looks": sum(15 if built(f"{base}_{lk.get('id')}") and not rebuild_looks else 540
+         "looks": sum(15 if built(f"{base}_{lk.get('id')}") and not rebuild_looks else new_look
                       for lk in cfg.get("looks") or []) or 1,
          "animations": (8 + sum(3 + 2.6 * float(c.get("seconds", 4)) for c in cl)) if cl else 1,
          "backgrounds": 45 * len(cfg.get("backgrounds") or []) or 1,
@@ -173,6 +179,18 @@ def part_model(cfg, name, force):
         args += ["--style", m["style"]]
     if m.get("seed") is not None:
         args += ["--seed", m["seed"]]
+    if m.get("body") == "human":   # a template human: make3d --body human (from art: its --image)
+        args += ["--body", "human"]
+        if src == "art":
+            img = os.path.expanduser(m.get("image") or "")
+            if not os.path.isfile(img):
+                sys.exit(f"model.source is art but model.image {img!r} isn't a file")
+            run("make3d.py", "--image", img, *args)
+        else:
+            if not (m.get("prompt") or "").strip():
+                sys.exit("model.prompt is empty")
+            run("make3d.py", m["prompt"].strip(), *args)
+        return name
     if src == "art":
         img = os.path.expanduser(m.get("image") or "")
         if not os.path.isfile(img):
@@ -229,11 +247,38 @@ def part_looks(cfg, name, base, pack, force):
             make_look(lk, base, concept, pack, main_h, force)
 
 
+def make_human_look(lk, base, ln, ldir):
+    """A template human's look: the same body and face (the base's spec), other clothes from
+    the library, picked for the look's description. No redraw, so the face can't drift."""
+    import human_spec
+    spec = json.load(open(os.path.join(OUT, base, "human-spec.json")))
+    for k in ("face", "concept"):   # the base's pictures, by absolute path
+        if spec.get(k) and not os.path.isabs(spec[k]):
+            spec[k] = os.path.join(OUT, base, spec[k])
+    spec["clothes"] = human_spec.choose_clothes(lk["prompt"], (spec.get("read") or {}).get("sex") == "male")
+    spec["look"] = lk["prompt"].strip()
+    os.makedirs(ldir, exist_ok=True)
+    sp = os.path.join(ldir, "human-spec.json")
+    json.dump(spec, open(sp, "w"), indent=2)
+    log(f"  look {lk['id']}: same body, wearing {', '.join(spec['clothes'])}")
+    r = subprocess.run([BLENDER, "-b", "--factory-startup", "--python-exit-code", "1",
+                        "--python", os.path.join(TOOLS, "human_build.py"), "--", ldir, "--spec", sp, "--name", ln],
+                       capture_output=True, text=True)
+    for line in r.stdout.splitlines():
+        if line.startswith("[human"):
+            print("    " + line, flush=True)
+    if r.returncode != 0 or "HUMAN_DONE" not in r.stdout:
+        sys.exit(f"human_build.py failed for look {lk['id']}:\n{(r.stdout + r.stderr)[-2000:]}")
+
+
 def make_look(lk, base, concept, pack, main_h, force):
     import lemon
     lid, ln = lk["id"], f"{base}_{lk['id']}"
     ldir = os.path.join(OUT, ln)
-    if not (os.path.isfile(os.path.join(ldir, f"{ln}.blend")) and not force):
+    if os.path.isfile(os.path.join(OUT, base, f"{base}-human.json")):
+        if not (os.path.isfile(os.path.join(ldir, f"{ln}.blend")) and not force):
+            make_human_look(lk, base, ln, ldir)
+    elif not (os.path.isfile(os.path.join(ldir, f"{ln}.blend")) and not force):
         os.makedirs(ldir, exist_ok=True)
         img = os.path.join(ldir, "look-concept.png")
         log(f"  look {lid}: redrawing the outfit")

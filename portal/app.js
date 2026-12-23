@@ -260,7 +260,8 @@ function presetHints(form) {
     if (tpl && form.dataset.tool === "make3d") {   // 3D form only; art3d picks its template from the art
       // Character-only settings make no sense for an object
       const prop = sel.value === "_prop" || p?.kind === "prop";
-      for (const k of ["template", "hands", "no_rig"]) form.elements[k].closest("label").hidden = prop;
+      for (const k of ["template", "hands", "no_rig", "body"]) if (form.elements[k]) form.elements[k].closest("label").hidden = prop;
+      if (prop && form.elements.body) form.elements.body.value = "";
       if (p?.template && !tpl.value) { tpl.value = p.template; tpl.dataset.byPreset = "1"; }
       else if (!p?.template && tpl.dataset.byPreset) { tpl.value = ""; delete tpl.dataset.byPreset; }
     }
@@ -315,6 +316,9 @@ const pages = {
       fields: [
         F.area("description", "Description", { req: true, ph: "a dwarf blacksmith with a leather apron and a braided red beard" }),
         F.sel("preset", "Asset type", await presetOptions(), { help: "Sets triangles, textures, detail and size", note: true }),
+        F.sel("body", "Body", [["", "Generated: TRELLIS builds the whole shape (any character; 10–20 min)"],
+                                ["human", "Template human: a real body shaped and painted to match (people; realistic; about 2 min)"]],
+          { help: "Template humans have real eyes, teeth and face shapes and talk best as voice avatars; clothes and hair come from a small library for now" }),
         ...await styleFields(false),
         F.sel("concepts", "Concept", [["2", "Draw 2, I pick one, then build (recommended)"], ["4", "Draw 4, I pick one, then build"],
                                       ["1", "Draw 1 and build it straight away"]],
@@ -359,6 +363,9 @@ const pages = {
         ...(from ? [] : [F.file("art", "Image")]),
         F.sel("mode", "What is it?", MODES, { value: mode, full: true }),
         F.sel("preset", "Asset type", [], { help: "Sets triangles, textures and detail", note: true }),
+        F.sel("body", "Body", [["", "Generated: TRELLIS builds the whole shape (any character; 10–20 min)"],
+                                ["human", "Template human: a real body shaped and painted to the picture (people; realistic; about 2 min)"]],
+          { help: "Template humans have real eyes, teeth and face shapes and talk best as voice avatars; clothes and hair come from a small library for now" }),
         ...await styleFields(true),
         F.sel("concepts", "Pose redraw", [["auto", "Draw 3, use the best one automatically"], ["pick3", "Draw 3, I pick one, then build"],
                                           ["pick6", "Draw 6, I pick one, then build"]],
@@ -378,7 +385,10 @@ const pages = {
     const sync = () => {
       const m = form.elements.mode.value;
       // Redraw-only fields
-      for (const k of ["pose", "template", "hint", "options", "stop", "face", "style", "hands", "concepts"]) { const el = form.elements[k]; if (el) el.closest("label").hidden = m !== "pose"; }
+      const human = form.elements.body.value === "human";
+      for (const k of ["pose", "template", "hint", "options", "stop", "face", "style", "hands", "concepts"]) { const el = form.elements[k]; if (el) el.closest("label").hidden = m !== "pose" || human; }
+      form.elements.body.closest("label").hidden = m === "object";
+      if (m === "object") form.elements.body.value = "";
       // Asset types that fit: characters or objects
       const kind = m === "object" ? "prop" : "character", sel = form.elements.preset, keep = sel.value;
       sel.innerHTML = [["", "custom / default"], ...Object.entries(presetData.presets).filter(([, p]) => p.kind === kind).map(([k, p]) => [k, p.label])]
@@ -388,12 +398,13 @@ const pages = {
       form.refreshAdv();
     };
     form.elements.mode.addEventListener("change", sync);
-    sync();
+    form.elements.body.addEventListener("change", sync);
     // A concept picked from Text to 3D: build it with the settings that job was given
-    if (made) for (const k of ["preset", "height", "tris", "tex"]) {
+    if (made) for (const k of ["preset", "height", "tris", "tex", "body"]) {
       const v = made.form[k], el = form.elements[k];
       if (v && el && (el.tagName !== "SELECT" || [...el.options].some(o => o.value === String(v)))) el.value = v;
     }
+    sync();
     presetHints(form);
     form.refreshAdv();
   },
@@ -770,8 +781,9 @@ async function folderPage(path) {
   const crumbs = parts.map((p, i) => i < parts.length - 1 ? `<a href="#library/${parts.slice(0, i + 1).join("/")}">${esc(p)}</a>` : `<b>${esc(p)}</b>`).join(" / ");
   const lib = parts.length <= 2 ? await api("api/library") : [];
   const item = lib.find(x => x.path === path);
-  // Rigged characters (the rigger leaves <name>-joints.json) can become an Open WebUI voice avatar
-  const rigged = item?.kind === "model" && item.files.includes(`${item.name}-joints.json`) && item.files.includes(`${item.name}.blend`);
+  // Rigged characters (the rigger leaves <name>-joints.json; template humans <name>-human.json)
+  // can become an Open WebUI voice avatar
+  const rigged = item?.kind === "model" && (item.files.includes(`${item.name}-joints.json`) || item.files.includes(`${item.name}-human.json`)) && item.files.includes(`${item.name}.blend`);
   const hasVrm = rigged && item.files.includes(`${item.name}.vrm`);
   const built = item?.kind === "model" && item.files.includes(`${item.name}.glb`);
   const dl = f => item.files.includes(f) ? `<a href="${outUrl(`${path}/${f}`)}?dl=1" download>${esc(f.split(".").pop().toUpperCase())}</a>` : "";

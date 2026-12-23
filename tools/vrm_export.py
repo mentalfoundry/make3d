@@ -24,6 +24,8 @@ Usage:
 import argparse, json, math, os, struct, subprocess, sys, time
 import bpy
 import numpy as np
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import vrmpack  # noqa: E402
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
@@ -45,7 +47,7 @@ name = a.name or os.path.basename(mdir.rstrip("/"))
 out_vrm = os.path.abspath(a.out or os.path.join(mdir, f"{name}.vrm"))
 t0 = time.time()
 
-MAX_BYTES = 25 * 1024 * 1024   # Open WebUI's limit (utils/voice_avatar.py)
+MAX_BYTES = vrmpack.MAX_BYTES
 
 
 def log(msg):
@@ -774,58 +776,16 @@ bpy.ops.export_scene.gltf(filepath=tmp_glb, export_format="GLB", use_selection=T
 log("exported GLB")
 
 # ------------------------------------------------------------------ VRM extension
-raw = open(tmp_glb, "rb").read()
+gl, bin_chunk = vrmpack.read_glb(tmp_glb)
 os.remove(tmp_glb)
-magic, version, total = struct.unpack_from("<3I", raw)
-jlen, jtype = struct.unpack_from("<2I", raw, 12)
-gl = json.loads(raw[20:20 + jlen])
-blen, btype = struct.unpack_from("<2I", raw, 20 + jlen)
-bin_chunk = raw[28 + jlen:28 + jlen + blen]
-
-node_of = {n.get("name"): i for i, n in enumerate(gl["nodes"])}
-VRM_BONES = {"Hips": "hips", "Spine": "spine", "Spine1": "chest", "Spine2": "upperChest",
-             "Neck": "neck", "Head": "head"}
-for side, s in (("Left", "left"), ("Right", "right")):
-    VRM_BONES.update({f"{side}Shoulder": f"{s}Shoulder", f"{side}Arm": f"{s}UpperArm",
-                      f"{side}ForeArm": f"{s}LowerArm", f"{side}Hand": f"{s}Hand",
-                      f"{side}UpLeg": f"{s}UpperLeg", f"{side}Leg": f"{s}LowerLeg",
-                      f"{side}Foot": f"{s}Foot", f"{side}ToeBase": f"{s}Toes"})
-    for f, parts in (("Thumb", ("Metacarpal", "Proximal", "Distal")),
-                     ("Index", ("Proximal", "Intermediate", "Distal")),
-                     ("Middle", ("Proximal", "Intermediate", "Distal")),
-                     ("Ring", ("Proximal", "Intermediate", "Distal")),
-                     ("Pinky", ("Proximal", "Intermediate", "Distal"))):
-        vf = "Little" if f == "Pinky" else f
-        for i, p in enumerate(parts):
-            VRM_BONES[f"{side}Hand{f}{i + 1}"] = f"{s}{vf}{p}"
-human = {}
-for src, dst in VRM_BONES.items():
-    if src in node_of:
-        human[dst] = {"node": node_of[src]}
-# VRM needs a finger's earlier joints whenever it has a later one
-for s in ("left", "right"):
-    for f, parts in (("Thumb", ("Metacarpal", "Proximal", "Distal")),) + tuple(
-            (f, ("Proximal", "Intermediate", "Distal")) for f in ("Index", "Middle", "Ring", "Little")):
-        names = [f"{s}{f}{p}" for p in parts]
-        for i, n in enumerate(names):
-            if n in human and not all(m in human for m in names[:i]):
-                del human[n]
-for req in ("hips", "spine", "head", "leftUpperArm", "leftLowerArm", "leftHand", "rightUpperArm",
-            "rightLowerArm", "rightHand", "leftUpperLeg", "leftLowerLeg", "leftFoot",
-            "rightUpperLeg", "rightLowerLeg", "rightFoot"):
-    if req not in human:
-        sys.exit(f"exported skeleton has no {req} bone")
+try:
+    human = vrmpack.humanoid(gl)
+except ValueError as e:
+    sys.exit(str(e))
 
 vrm = {
     "specVersion": "1.0",
-    "meta": {
-        "name": name, "version": "1", "authors": [a.author],
-        "licenseUrl": "https://vrm.dev/licenses/1.0/",
-        "avatarPermission": "onlyAuthor", "allowExcessivelyViolentUsage": False,
-        "allowExcessivelySexualUsage": False, "commercialUsage": "personalNonProfit",
-        "allowPoliticalOrReligiousUsage": False, "allowAntisocialOrHateUsage": False,
-        "creditNotation": "unnecessary", "allowRedistribution": False, "modification": "allowModification",
-    },
+    "meta": vrmpack.meta(name, a.author),
     "humanoid": {"humanBones": human},
 }
 if face:
@@ -851,18 +811,7 @@ if face:
         preset = {v: expr([("aa", wt)]) for v, wt in
                   (("aa", 1.0), ("oh", 0.75), ("ou", 0.45), ("ee", 0.35), ("ih", 0.3))}
     vrm["expressions"] = {"preset": preset}
-gl.setdefault("extensionsUsed", [])
-if "VRMC_vrm" not in gl["extensionsUsed"]:
-    gl["extensionsUsed"].append("VRMC_vrm")
-gl.setdefault("extensions", {})["VRMC_vrm"] = vrm
-gl.setdefault("asset", {})["generator"] = "make3d vrm_export.py + " + gl.get("asset", {}).get("generator", "")
-
-js = json.dumps(gl, separators=(",", ":")).encode()
-js += b" " * (-len(js) % 4)
-bin_chunk += b"\0" * (-len(bin_chunk) % 4)
-data = (struct.pack("<3I", 0x46546C67, 2, 12 + 8 + len(js) + 8 + len(bin_chunk))
-        + struct.pack("<2I", len(js), 0x4E4F534A) + js
-        + struct.pack("<2I", len(bin_chunk), 0x004E4942) + bin_chunk)
+data = vrmpack.pack(gl, bin_chunk, vrm, generator="make3d vrm_export.py")
 if len(data) > MAX_BYTES:
     log(f"warning: {len(data) / 2**20:.1f} MiB is over Open WebUI's 25 MiB avatar limit; "
         "re-make the model with a smaller --tex")
