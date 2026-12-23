@@ -2,22 +2,32 @@
 """Rigged 3D character -> VRM voice avatar for Open WebUI voice calls.
 
 Takes a character made by make3d or art3d (it needs the rig) and writes <name>.vrm:
-the arms re-posed into the T-pose VRM players expect, a jaw that opens with the voice
-(the "aa" expression), and the VRM humanoid bone map. Takes a few seconds.
+the arms re-posed into the T-pose VRM players expect, feet on the floor, face expressions
+(blink, happy/angry/sad/relaxed/surprised, and the aa/ih/ou/ee/oh mouth shapes) and the
+VRM humanoid bone map. Takes a few seconds.
+
+It also writes body animations to <name>/voice-animations/ (tools/vrma.py): idle, listening
+and speaking clips, so the avatar visibly changes state in a call (without them Open WebUI
+plays the same built-in idle for all three), and gestures the chat model can play: wave, nod,
+head_shake, shrug, think, bow, clap. They work on any VRM, so one set serves every avatar.
 
 Examples:
   makevrm knight                     # ~/3d/out/knight/knight.vrm
   makevrm ~/3d/out/knight --mouth 1.4   # open the jaw wider
   makevrm knight --no-mouth          # no lip sync (Open WebUI moves the body instead)
+  makevrm knight --no-expressions    # jaw only (no blink or mood faces)
+  makevrm knight --arms 65           # animations hold the arms further out (bulky outfits)
 
-In Open WebUI: Workspace > Models > edit the model > Voice avatar > upload the .vrm.
-The avatar shows in voice calls (Standard or Realtime call mode).
+In Open WebUI: Workspace > Models > edit the model > Voice avatar > upload the .vrm, then
+the idle/listening/speaking clips to their states, and each gesture with its name and the
+description from voice-animations/gestures.json. The avatar shows in voice calls.
 """
 import argparse, os, subprocess, sys, time
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
 import progress  # noqa: E402
+import vrma  # noqa: E402
 
 HOME3D = os.path.dirname(TOOLS)
 OUT = os.path.join(HOME3D, "out")
@@ -30,8 +40,13 @@ def main():
     ap.add_argument("model", help="model name in ~/3d/out, or its folder")
     ap.add_argument("--mouth", type=float, default=1.0,
                     help="how far the jaw opens, 0.3-2 (default 1: about 18 degrees at full voice)")
-    ap.add_argument("--no-mouth", action="store_true", help="no jaw shape key")
+    ap.add_argument("--no-mouth", action="store_true", help="no face shapes at all (no lip sync)")
+    ap.add_argument("--no-expressions", action="store_true",
+                    help="jaw only: no blink, moods (happy/angry/sad/relaxed/surprised) or extra mouth shapes")
     ap.add_argument("--author", default="make3d", help="author name stored in the VRM")
+    ap.add_argument("--arms", type=float, default=74.0,
+                    help="in the animations, arms hang this many degrees below horizontal (default 74; lower for bulky outfits)")
+    ap.add_argument("--no-animations", action="store_true", help="skip the idle/listening/speaking and gesture clips")
     a = ap.parse_args()
     if not 0.3 <= a.mouth <= 2:
         sys.exit("--mouth must be between 0.3 and 2")
@@ -47,7 +62,8 @@ def main():
     progress.report(0.05, "making the VRM")
     cmd = [BLENDER, "-b", "--factory-startup", "--python-exit-code", "1",
            "--python", os.path.join(TOOLS, "vrm_export.py"), "--", d, "--name", name,
-           "--mouth", str(a.mouth), "--author", a.author] + (["--no-mouth"] if a.no_mouth else [])
+           "--mouth", str(a.mouth), "--author", a.author] + (["--no-mouth"] if a.no_mouth else []) \
+        + (["--no-expressions"] if a.no_expressions else [])
     r = subprocess.run(cmd, capture_output=True, text=True)
     for line in r.stdout.splitlines():
         if line.startswith(("[vrm", "VRM_DONE")):
@@ -55,6 +71,10 @@ def main():
     if r.returncode != 0:
         err = [l for l in (r.stdout + r.stderr).splitlines() if l.strip() and not l.startswith(("Fra:", "Blender"))]
         sys.exit("vrm_export.py failed:\n" + "\n".join(err[-25:]))
+    anims = []
+    if not a.no_animations:
+        progress.report(0.95, "body animations")
+        anims = vrma.make_all(os.path.join(d, "voice-animations"), a.arms)
     progress.report(1.0)
 
     vrm = os.path.join(d, f"{name}.vrm")
@@ -67,7 +87,15 @@ def main():
         print("  no mouth: Open WebUI will move the body to the speech instead")
     if mib > MAX_MIB:
         print(f"  warning: Open WebUI takes up to {MAX_MIB} MiB; re-make the model with a smaller --tex")
-    print("  Open WebUI: Workspace > Models > edit a model > Voice avatar > upload the .vrm")
+    if anims:
+        print(f"  animations: {d}/voice-animations/")
+        print("    states:   " + ", ".join(f"{n}.vrma" for _, k, n, _ in anims if k == "state"))
+        print("    gestures (name: description to paste):")
+        for _, k, n, desc in anims:
+            if k == "gesture":
+                print(f"      {n}: {desc}")
+    print("  Open WebUI: Workspace > Models > edit a model > Voice avatar > upload the .vrm"
+          + (", then each state's clip and the gestures" if anims else ""))
 
 
 if __name__ == "__main__":

@@ -764,6 +764,18 @@ VRM 1.0 apps, but only Open WebUI's checks have been run on it.
   WebUI says "This avatar has no blink expressions"; that's expected.
 - `<name>-vrm.png` shows the T-pose and the face with the mouth closed and open
   (as far as Open WebUI opens it). Check the arms and the jaw there.
+- **Body animations.** Open WebUI has one built-in idle, which it plays in every state, so
+  without clips of its own the avatar looks the same listening as idle. `makevrm` also
+  writes VRMA 1.0 clips to `<name>/voice-animations/` (`tools/vrma.py`):
+  - `idle`, `listening` (leans in, head tilted, small nods) and `speaking` (talking hands,
+    head and torso movement). Upload each to its state under Voice avatar.
+  - Gestures: `wave`, `nod`, `head_shake`, `shrug`, `think`, `bow`, `clap`. Add each with
+    its name and the description in `gestures.json`; the chat model reads the description
+    and plays the gesture through a `play_animation` tool when it fits.
+
+  The clips are retargeted by bone name, so they work on any VRM. `--arms 65` holds the arms
+  further from the body (bulky armour or wide sleeves); `--no-animations` skips them. The
+  portal lists them on the model's page, with a Copy button for each description.
 - Open WebUI limits avatars to 25 MiB. A default 30k-triangle model with 2048 textures
   comes out at 7–10 MiB.
 - The VRM licence fields say personal, non-commercial use by the author; edit them in a

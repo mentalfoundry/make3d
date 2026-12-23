@@ -414,3 +414,4 @@ form .grid.basic { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
 .nav-sep { flex: 0 0 1px; margin: 6px 8px; background: var(--line); }
 header.menu-open nav .nav-sep { display: none; }
 .next-steps .row { gap: 8px; }
+.vrm-anims td:first-child, .vrm-anims td:nth-child(2), .vrm-anims td:last-child { width: 1%; white-space: nowrap; }

@@ -783,10 +783,10 @@ async function folderPage(path) {
         <button class="small" data-next="image" title="Images, with this model as a reference in the prompt">Put in a picture</button>
         <button class="small" data-next="video" title="One video clip that starts with this model in the shot">Put in a video</button>
         <button class="small" data-next="story" title="A storyboard with this model in the cast: it looks the same in every shot">Cast in a storyboard</button>
-        ${rigged ? `<button class="small" id="make-vrm" title="Make a VRM avatar for Open WebUI voice calls: T-pose, a jaw that moves with the voice, VRM bone names. Takes a few seconds.">${hasVrm ? "Remake voice avatar" : "Make voice avatar"}</button>` : ""}
+        ${rigged ? `<button class="small" id="make-vrm" title="Make a VRM avatar for Open WebUI voice calls: T-pose, a jaw that moves with the voice, VRM bone names, plus idle, listening, speaking and gesture animations. Takes a few seconds.">${hasVrm ? "Remake voice avatar" : "Make voice avatar"}</button>` : ""}
         <button class="small" data-next="again" title="3D model, filled in with the description and style this one was made with">Make another version</button>
       </div>
-      ${hasVrm ? `<p class="small muted" style="margin:0">Voice avatar: <a href="${outUrl(`${path}/${item.name}.vrm`)}?dl=1" download>${esc(item.name)}.vrm</a>. In Open WebUI: Workspace › Models › edit a model › Voice avatar › upload it.</p>` : ""}</div>`
+      ${hasVrm ? `<p class="small muted" style="margin:0">Voice avatar: <a href="${outUrl(`${path}/${item.name}.vrm`)}?dl=1" download>${esc(item.name)}.vrm</a>. In Open WebUI: Workspace › Models › edit a model › Voice avatar › upload it.</p><div id="vrm-anims"></div>` : ""}</div>`
     : item?.kind === "model" && item.files.some(f => /^(concept|pose)-option-\d+\./.test(f))
       ? `<div class="notice small">Not built yet: pick a concept below with <b>Make 3D from this</b>.</div>` : "";
   main.innerHTML = `<div class="stack"><div class="row spread"><p class="small" style="margin:0"><a href="#library">Library</a> / ${crumbs}</p>
@@ -831,7 +831,26 @@ async function folderPage(path) {
     try { const j = await api("api/run/makevrm", { name: item.name }); location.hash = `#jobs/${j.id}`; }
     catch (e) { tell(e.message); mv.disabled = false; }
   };
+  if (hasVrm) voiceAnimations(path);
   $("#out").innerHTML = await outputsHtml(path);
+}
+
+// The avatar's body clips (makevrm writes them to voice-animations/): what goes where in Open WebUI
+async function voiceAnimations(path) {
+  const box = $("#vrm-anims");
+  const gestures = await fetch(outUrl(`${path}/voice-animations/gestures.json`)).then(r => r.ok ? r.json() : null).catch(() => null);
+  if (!box) return;
+  if (!gestures) { box.innerHTML = `<p class="small muted" style="margin:0">No body animations yet: <b>Remake voice avatar</b> adds idle, listening and speaking clips and gestures.</p>`; return; }
+  const link = n => `<a href="${outUrl(`${path}/voice-animations/${n}.vrma`)}?dl=1" download>${esc(n)}.vrma</a>`;
+  box.innerHTML = `<details class="vrm-anims"><summary class="small">Body animations: idle, listening, speaking and ${Object.keys(gestures).length} gestures</summary>
+    <p class="small muted">Without these, Open WebUI plays the same idle in every state. Under Voice avatar, upload each state's clip, then add each gesture with its name and description: the chat model reads the description to decide when to play it.</p>
+    <p class="small"><b>States:</b> ${["idle", "listening", "speaking"].map(n => `${n}: ${link(n)}`).join(" · ")}</p>
+    <table class="models"><thead><tr><th>Gesture name</th><th>File</th><th>Description</th><th></th></tr></thead><tbody>${Object.entries(gestures).map(([n, d]) =>
+      `<tr><td><code>${esc(n)}</code></td><td class="small">${link(n)}</td><td class="small muted">${esc(d)}</td><td><button class="ghost small" type="button" data-copy="${esc(d)}">Copy</button></td></tr>`).join("")}</tbody></table></details>`;
+  box.querySelectorAll("[data-copy]").forEach(b => b.onclick = async () => {
+    try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = "Copied"; } catch { b.textContent = "Copy failed"; }
+    setTimeout(() => { b.textContent = "Copy"; }, 1500);
+  });
 }
 
 // ------------------------------------------------------------------ jobs
