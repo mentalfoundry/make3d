@@ -708,8 +708,7 @@ DEFAULT_SECS = {"makeimage": 35, "makeimage:edit": 65, "makeimage:lora": 40, "ma
                 "make2d:new": 35, "make2d:sprites": 90, "make2d:portrait": 420, "make2d:pack": 20,
                 "charlora:dataset": 1500, "charlora:caption": 150, "charlora:train": 9.6, "charlora:train:zimage": 10.9,
                 "charlora:train:chroma": 20.5, "charlora:install": 5, "makevrm": 8,
-                # character packs: a full build is mostly the two 3D models (base + one look)
-                "makepack": 1000, "makepack:animations": 20, "makepack:clip": 25, "makepack:small": 60}
+                "makepack": 1.0}   # per second of makepack.plan()
 
 
 _sprite_sets = None
@@ -819,18 +818,18 @@ def job_kind(j):
         size = j.get("units") or 1
     elif t == "make2d" and sub == "new":
         size = 0 if "--image" in a else num("--options", 1)
-    elif t == "makepack":
-        only = set((val("--only", "") or "").split(",")) - {""}
-        if "--clips" in a:                                   # new takes of some clips
-            kind, size = "makepack:clip", len(val("--clips", "").split(","))
-        elif only and only <= {"animations", "previews", "persona"}:   # per clip
-            kind = "makepack:animations"
+    elif t == "makepack":   # seconds makepack's plan expects; history scales it to this machine
+        only = [p for p in (val("--only", "") or "").split(",") if p] or None
+        clips = [c for c in (val("--clips", "") or "").split(",") if c] or None
+        if "plan_secs" not in j:   # fixed when queued: once built, the parts would plan as quick
+            if j.get("status") not in ("queued", "running"):
+                return "makepack:old", 1.0   # finished before plans were stored; not comparable
             try:
-                size = len(makepack.clip_list(load_pack(a[0]) or {}))
-            except (BadRequest, OSError, IndexError):
-                size = 10
-        elif only and not only & {"model", "looks"}:         # minutes, not a 3D model
-            kind = "makepack:small"
+                j["plan_secs"] = round(sum(makepack.plan(
+                    load_pack(a[0]) or {}, a[0], only, "--rebuild-model" in a, "--rebuild-looks" in a, clips).values()))
+            except (BadRequest, OSError, IndexError, ValueError, TypeError):
+                j["plan_secs"] = 1000
+        size = j["plan_secs"]
     return kind, max(size, 0.2)
 
 
@@ -923,6 +922,8 @@ class Jobs:
                 j["units"] = sprite_frames(argv)
             except (ValueError, IndexError, OSError):
                 pass
+        if tool == "makepack":
+            job_kind(j)   # stores plan_secs now, before the build makes its parts quick
         with self.lock:
             self.jobs[jid] = j
             self._changed(j)

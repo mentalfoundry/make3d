@@ -60,9 +60,9 @@ def run(tool, *args):
         raise RuntimeError(f"{tool} failed (exit {p.returncode})")
 
 
-def slug(s):
-    s = re.sub(r"[^a-z0-9]+", "_", s.lower()).strip("_")
-    return s if s and s[0].isalpha() else "c_" + s
+def slug(s):   # same form as the portal's pack names: "Sydney Sweeney" -> sydney-sweeney
+    s = re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")
+    return s if s and s[0].isalpha() else "c-" + s
 
 
 def load(name_or_path):
@@ -128,6 +128,30 @@ def problems(cfg):
     if m.get("source") not in (None, "prompt", "art", "existing"):
         errs.append("model.source must be prompt, art or existing")
     return errs
+
+
+# ------------------------------------------------------------------ time
+# Expected seconds per part on the development machine (Strix Halo). They set each part's share
+# of the progress bar, and the portal's time estimate, so a part that has nothing to do (a model
+# that's already built) doesn't take 40 % of the bar in a second.
+def plan(cfg, name, parts=None, rebuild_model=False, rebuild_looks=False, clips=None):
+    m = cfg.get("model") or {}
+    src = m.get("source", "prompt")
+    built = lambda n: os.path.isfile(os.path.join(OUT, n, f"{n}.blend"))
+    base = (m.get("name") or name) if src == "existing" else name
+    cl = clip_list(cfg)
+    if clips:
+        cl = [c for c in cl if c["id"] in clips]
+    v = cfg.get("voice") or {}
+    t = {"model": 1 if src == "existing" or (built(name) and not rebuild_model) else (910 if src == "art" else 960),
+         "vrm": 15,
+         "looks": sum(15 if built(f"{base}_{lk.get('id')}") and not rebuild_looks else 540
+                      for lk in cfg.get("looks") or []) or 1,
+         "animations": (8 + sum(3 + 2.6 * float(c.get("seconds", 4)) for c in cl)) if cl else 1,
+         "backgrounds": 45 * len(cfg.get("backgrounds") or []) or 1,
+         "voice": 2 if v.get("reference_wav") else 60,
+         "persona": 1, "previews": 20}
+    return {p: t[p] for p in (parts or PARTS)}
 
 
 # ------------------------------------------------------------------ parts
@@ -429,8 +453,11 @@ def main():
         v = (cfg.get(sect) or {}).get(key) or ""
         if v and not os.path.isabs(os.path.expanduser(v)):
             cfg[sect][key] = os.path.join(os.path.dirname(os.path.abspath(path)), v)
-    name = slug(os.path.basename(os.path.dirname(path)) if os.path.basename(path) == "charpack.yaml"
-                else cfg["character"]["name"])
+    # the pack's folder name as it is (the portal names them like sydney-sweeney); only a loose
+    # yaml file gets a name made from the character's
+    folder = os.path.basename(os.path.dirname(os.path.abspath(path)))
+    name = folder if os.path.basename(path) == "charpack.yaml" and re.fullmatch(r"[a-z][a-z0-9_-]*", folder) \
+        else slug(cfg["character"]["name"])
     pack = os.path.join(OUT, name, "pack")
     os.makedirs(pack, exist_ok=True)
     parts = a.only.split(",") if a.only else PARTS
@@ -440,8 +467,7 @@ def main():
     shutil.copy2(path, os.path.join(pack, "charpack.yaml"))
 
     t0 = time.time()
-    weights = {"model": 40, "vrm": 2, "looks": 25, "animations": 15, "backgrounds": 6, "voice": 2,
-               "persona": 1, "previews": 2}
+    weights = plan(cfg, name, parts, a.rebuild_model, a.rebuild_looks, a.clips.split(",") if a.clips else None)
     total = sum(weights[p] for p in parts)
     done = 0
     m = cfg.get("model") or {}
