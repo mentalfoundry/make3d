@@ -106,11 +106,43 @@ if missing:
 log(f"shape keys kept: {sum(len(v) for v in kept.values())} on {len(kept)} meshes")
 
 # ------------------------------------------------------------------ smaller textures
-for img in bpy.data.images:
-    if img.size[0] > a.tex or img.size[1] > a.tex:
-        k = a.tex / max(img.size)
+# Open WebUI also caps the total: 32 megapixels across all textures. Shrink what matters least
+# first (teeth, tongue, eyes, then the outfit's normal and roughness maps), the face, skin and
+# outfit colour last.
+BUDGET = 28 * 1024 * 1024
+
+
+def shrink(img, side):
+    if max(img.size) > side:
+        k = side / max(img.size)
         img.scale(max(1, int(img.size[0] * k)), max(1, int(img.size[1] * k)))
         img.pack()
+
+
+used = {n.image for m in bpy.data.materials if m.node_tree for n in m.node_tree.nodes
+        if n.type == "TEX_IMAGE" and n.image and m.users}
+for img in used:
+    shrink(img, a.tex)
+
+
+def rank(img):
+    n = img.name.lower()
+    if any(k in n for k in ("teeth", "tongue", "eye", "lash")):
+        return 0
+    if any(k in n for k in ("normal", "metal", "rough", "beard")):
+        return 1
+    if "-face" in n or "skin" in n or "diffuse" in n and "lightskinned" in n:
+        return 3
+    return 2
+
+
+for rk, side in ((0, 512), (1, 1024), (2, 1024), (3, 1024)):
+    if sum(i.size[0] * i.size[1] for i in used) <= BUDGET:
+        break
+    for img in used:
+        if rank(img) == rk:
+            shrink(img, side)
+log(f"textures: {len(used)}, {sum(i.size[0] * i.size[1] for i in used) / 2**20:.1f} megapixels")
 
 # ------------------------------------------------------------------ on the floor, hips over the origin
 bpy.context.view_layer.update()

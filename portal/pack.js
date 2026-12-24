@@ -126,7 +126,8 @@ async function packPage(arg) {
       <div class="card stack">
         <h3 style="margin:0">Build</h3>
         <p class="small muted" style="margin:0">${has(`${name}.vrm`) ? "Built parts are kept: an existing 3D model or outfit isn't remade unless you tick it below." : "Builds the 3D model, avatar, outfits, animations, backgrounds, voice and persona. About 30 minutes from a description (mostly the 3D models), less from an existing character."}</p>
-        <div class="row"><button class="primary" id="pk-build" type="button"${busy || info.problems.length ? " disabled" : ""}>${has(`${name}.vrm`) ? "Rebuild everything" : "Build the pack"}</button></div>
+        <div class="row"><button class="primary" id="pk-build" type="button"${busy || info.problems.length ? " disabled" : ""}>${has(`${name}.vrm`) ? "Rebuild everything" : "Build the pack"}</button>
+          <button id="pk-open-settings" type="button">Settings</button></div>
         <details><summary class="small">Only some parts</summary><div class="checks">${partBoxes}</div>
           <label class="check"><input type="checkbox" id="pk-rm"><span>Remake the 3D model</span></label>
           <label class="check"><input type="checkbox" id="pk-rl"><span>Redraw and remake the outfits</span></label>
@@ -160,6 +161,7 @@ async function packPage(arg) {
     try { await runPack({ name, ...body }); packPage(arg); } catch (e) { tell(e.message); }
   };
   $("#pk-build").onclick = () => start({});
+  $("#pk-open-settings").onclick = () => { const d = $("#pk-settings"); d.open = true; d.scrollIntoView({ behavior: "smooth" }); };
   $("#pk-parts").onclick = () => {
     const only = [...main.querySelectorAll('input[name="part"]:checked')].map(i => i.value);
     if (!only.length) return tell("Tick the parts to build.");

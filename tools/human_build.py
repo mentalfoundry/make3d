@@ -957,6 +957,12 @@ def fit_outfit(path):
     if crown.sum() > 20:
         dhair = np.minimum(dhair, np.linalg.norm(lab - np.median(lab[crown], 0), axis=1))
     is_skin = (dskin < 16) & (dist < 0.08)   # (TRELLIS hands and arms can sit a few cm off the template's)
+    # near the hands and feet, skin-coloured is skin however far off: TRELLIS's feet and hands
+    # rarely line up with the template's, and a stray foot in the gown swings about in poses
+    for bn_ in ("LeftFoot", "RightFoot", "LeftToeBase", "RightToeBase", "LeftHand", "RightHand"):
+        b_ = rig.data.bones.get(bn_)
+        if b_:
+            is_skin |= (dskin < 16) & (np.linalg.norm(cen - np.array((rig.matrix_world @ b_.head_local)[:]), axis=1) < 0.2)
     head_b = rig.data.bones.get("Head")   # collars and necklines reach up the neck: the head starts at the jaw
     head_z = (rig.matrix_world @ head_b.head_local).z if head_b else neck_z + 0.08
     is_head = cen[:, 2] > head_z
@@ -1197,6 +1203,14 @@ def fit_outfit(path):
     for a_, b_ in edges:   # erode: a covered vertex next to an uncovered one stays
         if covered[a_] != covered[b_]:
             ring[a_] = ring[b_] = False
+    # feet and ankles stay: they step out from under a gown (half-hidden ones float as toe tips)
+    for bn_ in ("LeftFoot", "RightFoot", "LeftToeBase", "RightToeBase"):
+        g_ = body.vertex_groups.get(bn_)
+        if g_:
+            gi_ = g_.index
+            for v in body.data.vertices:
+                if any(x.group == gi_ and x.weight > 0.05 for x in v.groups):   # (and the ankle round them)
+                    ring[v.index] = False
     gone = [p.index for p in body.data.polygons if all(ring[v] for v in p.vertices)]
     bm = bmesh.new()
     bm.from_mesh(body.data)
@@ -1349,7 +1363,9 @@ def add_skirt_bones(outfit):
     # weights: below the hips the skirt chains take over, fully by the hem
     ang = np.arctan2(V[:, 1] - cy, V[:, 0] - cx) % (2 * math.pi)
     seg = 2 * math.pi / SKIRT_CHAINS
-    s_ = np.clip((root_z - V[:, 2]) / 0.25, 0, 1) ** 1.5
+    # the legs keep half the hem, so a wide step opens the skirt instead of leaving it; the
+    # springs add the swing
+    s_ = 0.5 * np.clip((root_z - V[:, 2]) / 0.25, 0, 1) ** 1.5
     for vi in (int(i) for i in np.where(s_ > 0.01)[0]):
         v = me.vertices[vi]
         for g in list(v.groups):
