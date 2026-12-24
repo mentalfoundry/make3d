@@ -39,7 +39,11 @@ EYES = ["brown", "brownlight", "blue", "bluegreen", "deepblue", "green", "grey",
 
 ASK = """You are setting up a 3D human body to match the character in this picture{desc}.
 Answer with one JSON object only, no other text:
-{{"sex": "female"|"male", "age_years": number, "build": "slim"|"average"|"athletic"|"muscular"|"heavy",
+{{"species": "human"|"elf"|"orc"|"goblin"|"dwarf"|"troll"|"other humanoid" (fantasy art counts: a short,
+   stocky, heavily bearded fantasy figure is a dwarf; green or grey skin with a heavy jaw is an orc or goblin),
+ "ears": "round"|"pointed"|"long pointed", "tusks": true|false,
+ "beard": null or {{"length": "stubble"|"short"|"long", "color": "#rrggbb"}},
+ "sex": "female"|"male", "age_years": number, "build": "slim"|"average"|"athletic"|"muscular"|"heavy",
  "height": "short"|"average"|"tall",
  "ancestry": {{"european": 0-1, "african": 0-1, "east_asian": 0-1}} (sums to 1),
  "bust": "small"|"medium"|"large" (female only, else "medium"),
@@ -67,6 +71,50 @@ def age_macro(years):
 
 BUILD = {"slim": (0.45, 0.3), "average": (0.5, 0.5), "athletic": (0.72, 0.42),
          "muscular": (0.92, 0.55), "heavy": (0.45, 0.85)}   # (muscle, weight)
+
+
+# Humanoid species: the template body pushed further (MakeHuman sliders, applied before the
+# face fit, so the skeleton follows), plus what the vision model says about the ears.
+SPECIES = {
+    "dwarf": {"pheno": {"height": 0.0, "proportions": 0.15},
+              "targets": {"upperlegs-height-decr": 0.9, "lowerlegs-height-decr": 0.9,
+                          "measure-upperarm-length-decr": 0.4, "measure-lowerarm-length-decr": 0.5,
+                          "torso-scale-horiz-incr": 0.5, "measure-shoulder-dist-incr": 0.6,
+                          "torso-scale-depth-incr": 0.4, "neck-scale-vert-decr": 0.7,
+                          "head-scale-horiz-incr": 0.3, "head-scale-vert-incr": 0.2,
+                          "nose-scale-horiz-incr": 0.5, "nose-volume-incr": 0.6}},
+    "orc": {"pheno": {"height": 0.85, "muscle": 1.0},
+            "targets": {"chin-width-incr": 0.8, "chin-bones-incr": 0.8, "forehead-trans-forward": 0.6,
+                        "eyebrows-trans-forward": 0.8, "nose-scale-horiz-incr": 0.6, "nose-flaring-incr": 0.8,
+                        "mouth-scale-horiz-incr": 0.3, "measure-neck-circ-incr": 0.8, "neck-scale-horiz-incr": 0.8,
+                        "torso-vshape-incr": 0.6, "measure-shoulder-dist-incr": 0.6,
+                        "head-square": 0.6}},
+    "troll": {"pheno": {"height": 1.0, "muscle": 0.9, "weight": 0.8},
+              "targets": {"chin-width-incr": 1.0, "chin-prominent-incr": 0.8, "eyebrows-trans-forward": 1.0,
+                          "nose-scale-vert-incr": 0.8, "nose-volume-incr": 1.0, "measure-neck-circ-incr": 1.0,
+                          "measure-upperarm-length-incr": 0.6, "measure-lowerarm-length-incr": 0.6,
+                          "head-scale-horiz-incr": 0.3}},
+    "goblin": {"pheno": {"height": 0.1},
+               "targets": {"nose-scale-vert-incr": 0.6, "nose-point-down": 0.5, "chin-prominent-incr": 0.5,
+                           "head-scale-horiz-incr": 0.3, "mouth-scale-horiz-incr": 0.4,
+                           "measure-upperarm-length-incr": 0.3, "measure-lowerarm-length-incr": 0.4}},
+    "elf": {"pheno": {"proportions": 1.0, "height": 0.7},
+            "targets": {"chin-triangle": 0.4, "head-oval": 0.4}},
+}
+EARS = {"pointed": {"ear-shape-pointed": 1.0, "ear-scale-vert-incr": 0.4},
+        "long pointed": {"ear-shape-pointed": 1.0, "ear-scale-vert-incr": 1.0, "ear-scale-incr": 0.6,
+                         "ear-rot-backward": 0.4, "ear-wing-incr": 0.5}}
+DEFAULT_EARS = {"elf": "long pointed", "goblin": "long pointed", "orc": "pointed", "troll": "pointed"}
+
+
+def species_targets(r):
+    """(phenotype overrides, [{target, value}]) for the species and ears the vision model saw."""
+    sp = SPECIES.get(r.get("species"), {})
+    t = dict(sp.get("targets", {}))
+    ears = r.get("ears") if r.get("ears") in EARS else DEFAULT_EARS.get(r.get("species"))
+    for k, v in EARS.get(ears, {}).items():
+        t["l-" + k] = t["r-" + k] = v
+    return sp.get("pheno", {}), [{"target": k, "value": v} for k, v in t.items()]
 
 
 def phenotype(r):
@@ -222,7 +270,7 @@ NO_GLASSES = (" The person is not wearing glasses here: show the bare eyes, eyel
               "eyebrows clearly, with no glasses, frames or marks from them.")
 
 
-def face_portrait(path, out, seed=7, glasses=False):
+def face_portrait(path, out, seed=7, glasses=False, species=None):
     """A large, front-on, evenly lit picture of the character's face, redrawn by Flux from the
     concept: full-body concepts give the face ~100 pixels, too few to fit or paint from.
     Returns out, or None when no face was found."""
@@ -246,7 +294,10 @@ def face_portrait(path, out, seed=7, glasses=False):
     cv2.imwrite(tmp, crop)
     try:
         # glasses are made as a 3D accessory; painted on, they'd be flat and bend with the face
-        png = lemon.edit_image(PORTRAIT + (NO_GLASSES if glasses else ""), [tmp], size="1024x1024", seed=seed)[0]
+        keep = (f" This is a fantasy {species}, not a human: keep every {species} feature exactly, its "
+                f"skin colour (even green, grey or blue), ears, nose, brow, tusks and teeth." if species and
+                species != "human" else " Keep the exact skin colour.")
+        png = lemon.edit_image(PORTRAIT + keep + (NO_GLASSES if glasses else ""), [tmp], size="1024x1024", seed=seed)[0]
     finally:
         os.remove(tmp)
     with open(out, "wb") as f:
@@ -284,7 +335,7 @@ def make_spec(path, desc=None, face=None):
     portrait = None
     if face is not False:
         try:
-            portrait = face_portrait(path, face, glasses=bool(r.get("glasses")))
+            portrait = face_portrait(path, face, glasses=bool(r.get("glasses")), species=r.get("species"))
         except Exception as e:   # Flux not running etc.: fit and paint from the concept itself
             print(f"face portrait failed ({e}); using the concept's face", file=sys.stderr)
     skin_rgb, iris_rgb, hair_rgb = sample_colours(portrait or path)
@@ -304,7 +355,11 @@ def make_spec(path, desc=None, face=None):
         "version": 1,
         "concept": os.path.abspath(path),
         "read": r,
-        "phenotype": phenotype(r),
+        "phenotype": {**phenotype(r), **species_targets(r)[0]},
+        "species": r.get("species") or "human",
+        "targets": species_targets(r)[1],   # extra MakeHuman sliders (species, ears)
+        "tusks": bool(r.get("tusks")),
+        "beard": r.get("beard") or None,
         "skin": skin_asset(r),
         "skin_color": rgbhex(skin_rgb),
         "eyes": eyes_asset(iris_rgb),

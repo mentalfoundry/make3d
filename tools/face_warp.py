@@ -68,7 +68,7 @@ def srgb8(c):
     return np.where(c <= 0.0031308, c * 12.92, 1.055 * c ** (1 / 2.4) - 0.055) * 255
 
 
-def composite(cv2, np, out, alpha, inner, base, face_w):
+def composite(cv2, np, out, alpha, inner, base, face_w, skin=None):
     """The finished face texture: the base skin, shifted to the face's tone, with the warped face
     over it. Away from the eyes, brows, nose and lips the face's low-frequency colour is replaced
     by the skin's, so shading or tone differences fade out instead of ending at an edge.
@@ -78,7 +78,8 @@ def composite(cv2, np, out, alpha, inner, base, face_w):
     core = (alpha > 0.6) & (inner < 0.5)
     if core.sum() < 200:
         core = alpha > 0.6
-    ratio = np.median(lin(out[core]), 0) / np.maximum(np.median(lin(base[core]), 0), 1e-4)   # BGR
+    target = lin(np.array(skin, np.float32)) if skin is not None else np.median(lin(out[core]), 0)
+    ratio = target / np.maximum(np.median(lin(base[core]), 0), 1e-4)   # BGR
     base = srgb8(lin(base) * ratio)
     sigma = face_w * 0.06
     diff = (out - base) * alpha[..., None]
@@ -104,6 +105,10 @@ def main():
     ap.add_argument("--strict", action="store_true",
                     help="outside the eyes, brows, nose and lips paint only what's close to the render's "
                          "colour (a template body's plain skin: keeps the concept's hair and shadows off)")
+    ap.add_argument("--skin", help="R,G,B 0-255: the skin's true colour (the tone the rest of the body takes), "
+                                   "instead of the painted area's median (wrong under a beard)")
+    ap.add_argument("--no-lower", action="store_true",
+                    help="don't paint below the nose (a beard covers it; the model has a 3D one)")
     ap.add_argument("--base", help="the model's unlit skin seen from the same camera: OUT becomes a finished, "
                                    "opaque face texture (the face over this skin, its colour eased into the "
                                    "skin's towards the edges so there's no seam); alpha = where to use it")
@@ -193,7 +198,12 @@ def main():
     alpha *= np.maximum(inner, alike)
     extra = {}
     if a.base:
-        rgba, extra = composite(cv2, np, out, alpha, inner, cv2.imread(a.base, cv2.IMREAD_COLOR), face_w)
+        if a.no_lower:   # fade out from the nostrils down
+            yb = float(pd[[2, 98, 327], 1].mean())
+            yy = np.arange(H, dtype=np.float32)[:, None]
+            alpha *= np.clip(1 - (yy - yb) / (0.06 * face_w), 0, 1)
+        skin = [float(v) for v in a.skin.split(",")][::-1] if a.skin else None   # -> BGR
+        rgba, extra = composite(cv2, np, out, alpha, inner, cv2.imread(a.base, cv2.IMREAD_COLOR), face_w, skin)
     else:
         rgba = np.dstack([np.clip(out, 0, 255).astype(np.uint8), (alpha * 255).astype(np.uint8)])
     cv2.imwrite(a.out, rgba)

@@ -101,6 +101,7 @@ info.update(
     skin_mhmat=asset("skins", SPEC.get("skin"), ".mhmat"),
     skin_material_type="MAKESKIN",
     eyes_material_type="MAKESKIN",
+    targets=SPEC.get("targets") or [],   # species and ears (human_spec.SPECIES), before the rig
 )
 settings = HumanService.get_default_deserialization_settings()
 settings["subdiv_levels"] = 0
@@ -531,7 +532,11 @@ def paint_face(concept):
             s_.material = m
         bpy.data.materials.remove(flat)
     r = subprocess.run([VENV_PY, "-I", os.path.join(TOOLS, "face_warp.py"), concept, rpath, wpath,
-                        "--strict", "--base", bpath], capture_output=True, text=True, timeout=600)
+                        "--strict", "--base", bpath]
+                       + (["--skin", ",".join(str(int(v * 255)) for v in hexrgb(SPEC["skin_color"]))]
+                          if SPEC.get("beard") and SPEC.get("skin_color") else [])
+                       + (["--no-lower"] if SPEC.get("beard") and SPEC.get("outfit") else []),
+                       capture_output=True, text=True, timeout=600)
     try:
         res = json.loads(r.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
@@ -913,6 +918,19 @@ def fit_outfit(path):
         if all(tbvh.ray_cast(c_ + d_ * 0.02, d_, 0.6)[0] is not None for d_ in
                (nrm, -nrm, Vector((0, -1, 0)), Vector((0, 1, 0)), Vector((1, 0, 0)), Vector((-1, 0, 0)))):
             inner[p.index] = True
+    beard = np.zeros(nP, bool)
+    if SPEC.get("beard"):
+        # the beard: hair-coloured, on the front of the face below the nose, down onto the chest
+        blab = rgb_to_lab(hexrgb((SPEC["beard"] or {}).get("color") or SPEC.get("hair_color"))[None])[0]
+        nose_z = head_z + 0.45 * (cen[:, 2].max() - head_z)
+        head_y = (rig.matrix_world @ head_b.head_local).y if head_b else 0.0
+        dbeard = np.minimum(np.linalg.norm(lab - blab, axis=1), dhair)
+        beard = (dbeard < 26) & (dbeard < dskin) & (cen[:, 2] < nose_z) \
+            & (cen[:, 2] > neck_z - 0.25) & (cen[:, 1] < head_y)
+        is_head &= ~beard
+        is_hair &= ~beard
+        is_skin &= ~beard   # a red beard on pink skin is still a beard
+        log(f"outfit: keeping {int(beard.sum()):,} faces of beard")
     keep = ~(is_skin | is_head | is_hair | inner)
     if os.environ.get("HB_DEBUG"):
         np.savez(os.path.join(OUT, "outfit-why.npz"), cen=cen, col=col, inner=inner, skin=is_skin,
@@ -964,10 +982,13 @@ def fit_outfit(path):
                     seen[k_] = True
                     stack.append(k_)
         # specks, and loose pieces up by the shoulders (hair strands TRELLIS left on them)
-        if len(comp) < 150 or (len(comp) < 0.05 * total and cen[comp, 2].mean() > pit_z
+        if len(comp) < 150 or (len(comp) < 0.05 * total and cen[comp, 2].mean() > pit_z and not beard[comp].any()
                                 and (np.median(dhair[comp]) < 28 or np.median(dskin[comp]) < 20)):
             small += comp
     keep[small] = False
+    if beard.any():
+        log(f"outfit: beard faces kept {int((keep & beard).sum())} of {int(beard.sum())} "
+            f"(inside {int((inner & beard).sum())}, skin {int((is_skin & beard).sum())})")
     if os.environ.get("HB_DEBUG"):
         np.save(os.path.join(OUT, "outfit-keep.npy"), keep)
     if keep.sum() < 300:
