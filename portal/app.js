@@ -272,6 +272,15 @@ function presetHints(form) {
   sel.onchange = update; update();
 }
 
+// The Clothes menu only means something for a template human
+function syncOutfit(form) {
+  const b = form.elements.body, o = form.elements.outfit;
+  if (!b || !o) return;
+  const f = () => { o.closest("label").hidden = b.value !== "human" || b.closest("label").hidden; };
+  b.addEventListener("change", f); f();
+  form.addEventListener("change", f);
+}
+
 let templateList = null;
 // Style menu for pictures (2D, storyboard): picture looks, plus style LoRAs where they work
 async function pictureStyle(styleLoras = [], o = {}) {
@@ -319,6 +328,9 @@ const pages = {
         F.sel("body", "Body", [["", "Generated: TRELLIS builds the whole shape (any character; 10–20 min)"],
                                 ["human", "Template human: a real body shaped and painted to match (people; realistic; about 2 min)"]],
           { help: "Template humans have real eyes, teeth and face shapes and talk best as voice avatars; clothes and hair come from a small library for now" }),
+        F.sel("outfit", "Clothes", [["library", "From the library: the nearest match (fast)"],
+                                     ["generated", "The picture's own clothes: built by TRELLIS and fitted over the body (about 15 min more)"]],
+          { help: "Template humans only. The library has about a dozen outfits; the picture's own clothes look like the concept" }),
         ...await styleFields(false),
         F.sel("concepts", "Concept", [["2", "Draw 2, I pick one, then build (recommended)"], ["4", "Draw 4, I pick one, then build"],
                                       ["1", "Draw 1 and build it straight away"]],
@@ -335,6 +347,7 @@ const pages = {
     });
     $("#tool-form").dataset.tool = "make3d";
     presetHints($("#tool-form"));
+    syncOutfit($("#tool-form"));
   },
 
   async art(from) {
@@ -366,6 +379,9 @@ const pages = {
         F.sel("body", "Body", [["", "Generated: TRELLIS builds the whole shape (any character; 10–20 min)"],
                                 ["human", "Template human: a real body shaped and painted to the picture (people; realistic; about 2 min)"]],
           { help: "Template humans have real eyes, teeth and face shapes and talk best as voice avatars; clothes and hair come from a small library for now" }),
+        F.sel("outfit", "Clothes", [["library", "From the library: the nearest match (fast)"],
+                                     ["generated", "The picture's own clothes: built by TRELLIS and fitted over the body (about 15 min more)"]],
+          { help: "Template humans only. The library has about a dozen outfits; the picture's own clothes look like the concept" }),
         ...await styleFields(true),
         F.sel("concepts", "Pose redraw", [["auto", "Draw 3, use the best one automatically"], ["pick3", "Draw 3, I pick one, then build"],
                                           ["pick6", "Draw 6, I pick one, then build"]],
@@ -399,6 +415,7 @@ const pages = {
     };
     form.elements.mode.addEventListener("change", sync);
     form.elements.body.addEventListener("change", sync);
+    syncOutfit(form);
     // A concept picked from Text to 3D: build it with the settings that job was given
     if (made) for (const k of ["preset", "height", "tris", "tex", "body"]) {
       const v = made.form[k], el = form.elements[k];

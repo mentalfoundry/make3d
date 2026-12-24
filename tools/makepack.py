@@ -126,6 +126,8 @@ def problems(cfg):
         errs.append("model: describe the character")
     if m.get("source") == "art" and not (m.get("image") or "").strip():
         errs.append("model: pick the picture to build from")
+    if m.get("outfit") not in (None, "", "library", "generated"):
+        errs.append("model.outfit must be library or generated")
     if m.get("body") not in (None, "", "generated", "human"):
         errs.append("model.body must be generated or human")
     if m.get("source") not in (None, "prompt", "art", "existing"):
@@ -147,7 +149,7 @@ def plan(cfg, name, parts=None, rebuild_model=False, rebuild_looks=False, clips=
         cl = [c for c in cl if c["id"] in clips]
     v = cfg.get("voice") or {}
     human = m.get("body") == "human"
-    new_model = 110 if human else (910 if src == "art" else 960)
+    new_model = (110 + (900 if m.get("outfit") == "generated" else 0)) if human else (910 if src == "art" else 960)
     new_look = 30 if human else 540
     t = {"model": 1 if src == "existing" or (built(name) and not rebuild_model) else new_model,
          "vrm": 15,
@@ -180,7 +182,7 @@ def part_model(cfg, name, force):
     if m.get("seed") is not None:
         args += ["--seed", m["seed"]]
     if m.get("body") == "human":   # a template human: make3d --body human (from art: its --image)
-        args += ["--body", "human"]
+        args += ["--body", "human", "--outfit", m.get("outfit") or "library"]
         if src == "art":
             img = os.path.expanduser(m.get("image") or "")
             if not os.path.isfile(img):
@@ -255,6 +257,7 @@ def make_human_look(lk, base, ln, ldir):
     for k in ("face", "concept"):   # the base's pictures, by absolute path
         if spec.get(k) and not os.path.isabs(spec[k]):
             spec[k] = os.path.join(OUT, base, spec[k])
+    spec.pop("outfit", None)   # the base's own generated clothes stay with the base
     spec["clothes"] = human_spec.choose_clothes(lk["prompt"], (spec.get("read") or {}).get("sex") == "male")
     spec["look"] = lk["prompt"].strip()
     os.makedirs(ldir, exist_ok=True)

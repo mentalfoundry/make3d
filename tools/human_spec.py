@@ -46,7 +46,8 @@ Answer with one JSON object only, no other text:
  "hair": {{"length": "bald"|"buzz"|"short"|"chin"|"shoulder"|"long",
            "style": "straight"|"wavy"|"curly"|"afro"|"ponytail"|"braid"|"bun",
            "fringe": true|false, "color": "#rrggbb"}},
- "eyes_color": "#rrggbb", "skin_color": "#rrggbb", "brows": "thin"|"medium"|"thick", "glasses": true|false,
+ "eyes_color": "#rrggbb", "skin_color": "#rrggbb", "brows": "thin"|"medium"|"thick",
+ "glasses": null or {{"shape": "rectangular"|"round"|"oval"|"cat-eye"|"aviator", "frame": "thin metal"|"thick plastic", "color": "#rrggbb"}},
  "outfit": "one short sentence describing the clothes",
  "closest_outfit": one of {outfits},
  "closest_shoes": one of {shoes}}}
@@ -204,6 +205,8 @@ def sample_colours(path):
             lum = hp.mean(1)
             lit = (lum >= np.percentile(lum, 50)) & (lum <= np.percentile(lum, 92))
             hair = np.median(hp[lit], 0)
+            if hair.max() - hair.min() < 0.12 * max(hair.max(), 1e-3) + 0.04:   # grey or white: no tint
+                hair = np.full(3, hair.mean())
     return (tuple(float(v) for v in skin) if skin is not None else None,
             tuple(float(v) for v in iris) if iris is not None else None,
             tuple(float(v) for v in hair) if hair is not None else None)
@@ -215,7 +218,11 @@ PORTRAIT = ("A sharp, high-resolution, detailed restoration of this exact photo.
             "eyebrows, lips and skin texture.")
 
 
-def face_portrait(path, out, seed=7):
+NO_GLASSES = (" The person is not wearing glasses here: show the bare eyes, eyelids and "
+              "eyebrows clearly, with no glasses, frames or marks from them.")
+
+
+def face_portrait(path, out, seed=7, glasses=False):
     """A large, front-on, evenly lit picture of the character's face, redrawn by Flux from the
     concept: full-body concepts give the face ~100 pixels, too few to fit or paint from.
     Returns out, or None when no face was found."""
@@ -238,7 +245,8 @@ def face_portrait(path, out, seed=7):
     tmp = out + ".crop.png"
     cv2.imwrite(tmp, crop)
     try:
-        png = lemon.edit_image(PORTRAIT, [tmp], size="1024x1024", seed=seed)[0]
+        # glasses are made as a 3D accessory; painted on, they'd be flat and bend with the face
+        png = lemon.edit_image(PORTRAIT + (NO_GLASSES if glasses else ""), [tmp], size="1024x1024", seed=seed)[0]
     finally:
         os.remove(tmp)
     with open(out, "wb") as f:
@@ -259,13 +267,24 @@ def read_picture(path, desc=None):
         raise RuntimeError(f"the vision model didn't return JSON: {txt[:400]}") from None
 
 
+def glasses_spec(g):
+    """The vision model's glasses answer -> {shape, frame, color} or None."""
+    if not g:
+        return None
+    if not isinstance(g, dict):
+        g = {}
+    shape = g.get("shape") if g.get("shape") in ("rectangular", "round", "oval", "cat-eye", "aviator") else "rectangular"
+    frame = "thin metal" if "metal" in str(g.get("frame", "")) else "thick plastic"
+    return {"shape": shape, "frame": frame, "color": rgbhex(hexrgb(g.get("color"), (0.08, 0.08, 0.08)))}
+
+
 def make_spec(path, desc=None, face=None):
     """face: where to write the face portrait (default: next to the spec); False for none."""
     r = read_picture(path, desc)
     portrait = None
     if face is not False:
         try:
-            portrait = face_portrait(path, face)
+            portrait = face_portrait(path, face, glasses=bool(r.get("glasses")))
         except Exception as e:   # Flux not running etc.: fit and paint from the concept itself
             print(f"face portrait failed ({e}); using the concept's face", file=sys.stderr)
     skin_rgb, iris_rgb, hair_rgb = sample_colours(portrait or path)
@@ -295,9 +314,10 @@ def make_spec(path, desc=None, face=None):
         "eyebrows": {"thin": "eyebrow003", "thick": "eyebrow002"}.get(r.get("brows"), "eyebrow001"),
         "eyelashes": "eyelashes01",   # subtle: the painted face brings its own lashes
         "clothes": [outfit, shoes],
+        "library_clothes": [outfit, shoes],   # what --outfit library goes back to
         "fit_face": True,
         "paint_face": True,
-        "glasses": bool(r.get("glasses")),   # paint the whole eye region, frames included
+        "glasses": glasses_spec(r.get("glasses")),   # a 3D accessory (human_build.make_glasses)
         "face": portrait,   # what the face is fitted to and painted from (else the concept)
     }
 

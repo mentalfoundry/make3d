@@ -38,6 +38,8 @@ model:
                                   # character, ~15 min). human: a template human body shaped and
                                   # painted to match it (people only; realistic, real eyes, teeth
                                   # and face shapes, looks swap clothes; ~2 min)
+  outfit: library                 # human bodies: library (nearest MakeHuman outfit, fast) or
+                                  # generated (the picture's own clothes via TRELLIS, ~15 min more)
   source: prompt                  # prompt | art (your own picture, via art3d) | existing (out/<name>)
   prompt: >
     young woman, short silver bob, oversized green hoodie, black leggings, white sneakers

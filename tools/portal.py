@@ -293,6 +293,8 @@ def build_job(tool, form, job_id):
         opt("tex", "--tex", int, 256, 8192, choices=[512, 1024, 2048, 4096])
         flag("no_rig", "--no-rig")
         opt("body", "--body", choices=["generated", "human"])
+        if _s(form, "body") == "human":
+            opt("outfit", "--outfit", choices=["library", "generated"])
         style_args()
         st = _s(form, "style_text") or _s(form, "style")
         return "make3d", args, f"3D: {desc}" + (f" ({styles.label(st)})" if st and st != styles.DEFAULT else ""), name
@@ -332,6 +334,7 @@ def build_job(tool, form, job_id):
         image = p if src else _save_upload(form["art"], up_dir, "art")
         if _s(form, "body") == "human" and mode != "object":   # a template human: no redraw needed
             args += ["--image", image, "--name", name, "--body", "human"]
+            opt("outfit", "--outfit", choices=["library", "generated"])
             opt("seed", "--seed", int, 0, 2 ** 31)
             return "make3d", args, f"Template human from {os.path.basename(image)}", name
         kind = "prop" if mode == "object" else "character"
@@ -711,7 +714,8 @@ def build_2d(form, up_dir, args, opt, flag):
 DEFAULT_SECS = {"makeimage": 35, "makeimage:edit": 65, "makeimage:lora": 40, "makeimage:zimage": 62,
                 "makeimage:chroma": 122, "makevideo": 70,
                 "makevideo:draft": 40, "makesound": 120, "makesound:music": 30, "make3d": 960,
-                "make3d:human": 110, "make3d:human:image": 75,
+                "make3d:human": 110, "make3d:human:image": 75, "make3d:human:outfit": 1000,
+                "make3d:human:image:outfit": 960,
                 "make3d:prop": 650, "make3d:options": 35, "art3d": 910, "art3d:stop": 280,
                 "storyboard:new": 1800, "storyboard:frames": 110, "storyboard:render": 1800,
                 "storyboard:render:draft": 600, "storyboard:join": 20, "storyboard:join:draft": 15,
@@ -810,7 +814,8 @@ def job_kind(j):
         elif "--prop" in a:
             kind += ":prop"
         elif val("--body", "") == "human":
-            kind += ":human" + (":image" if "--image" in a else "")
+            kind += ":human" + (":image" if "--image" in a else "") + \
+                (":outfit" if val("--outfit", "") == "generated" else "")
     elif t == "art3d":
         kind += ":stop" if "--stop" in a else ""
     elif t == "storyboard":

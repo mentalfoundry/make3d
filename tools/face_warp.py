@@ -25,7 +25,6 @@ PARTS = [[33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161
          [300, 293, 334, 296, 336, 285, 295, 282, 283, 276],
          [168, 6, 197, 195, 5, 4, 1, 19, 94, 2, 98, 97, 326, 327, 294, 278, 344, 440, 275, 45, 220, 115, 48, 64],
          [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267, 0, 37, 39, 40, 185]]
-GLASSES = [70, 63, 105, 66, 107, 336, 296, 334, 293, 300, 127, 356, 234, 454, 118, 347, 50, 280, 6]
 FACE_OVAL = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377,
              152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109]
 
@@ -105,8 +104,6 @@ def main():
     ap.add_argument("--strict", action="store_true",
                     help="outside the eyes, brows, nose and lips paint only what's close to the render's "
                          "colour (a template body's plain skin: keeps the concept's hair and shadows off)")
-    ap.add_argument("--glasses", action="store_true",
-                    help="with --strict: paint the whole band across the eyes, so glasses frames come along")
     ap.add_argument("--base", help="the model's unlit skin seen from the same camera: OUT becomes a finished, "
                                    "opaque face texture (the face over this skin, its colour eased into the "
                                    "skin's towards the edges so there's no seam); alpha = where to use it")
@@ -176,8 +173,6 @@ def main():
     if a.strict:   # each feature on its own: a hull over all of them reaches the temples' hair
         for part in PARTS:
             cv2.fillPoly(inner, [cv2.convexHull(np.round(pd[part]).astype(np.int32))], 255)
-        if a.glasses:   # brows to cheekbones, temple to temple: where frames sit
-            cv2.fillPoly(inner, [cv2.convexHull(np.round(pd[GLASSES]).astype(np.int32))], 255)
         kk = max(3, int(face_w * 0.04)) | 1
         inner = cv2.GaussianBlur(cv2.dilate(inner, np.ones((kk, kk), np.uint8)).astype(np.float32) / 255,
                                  (0, 0), face_w * 0.02)
