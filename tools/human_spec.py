@@ -258,8 +258,8 @@ def sample_colours(path):
             lum = hp.mean(1)
             lit = (lum >= np.percentile(lum, 50)) & (lum <= np.percentile(lum, 92))
             hair = np.median(hp[lit], 0)
-            if hair.max() - hair.min() < 0.12 * max(hair.max(), 1e-3) + 0.04:   # grey or white: no tint
-                hair = np.full(3, hair.mean())
+            if hair.max() - hair.min() < 0.12 * max(hair.max(), 1e-3) + 0.04 and hair.mean() > 0.4:
+                hair = np.full(3, hair.mean())   # grey or white hair: no tint (dark hair keeps its own)
     return (tuple(float(v) for v in skin) if skin is not None else None,
             tuple(float(v) for v in iris) if iris is not None else None,
             tuple(float(v) for v in hair) if hair is not None else None)
@@ -336,6 +336,17 @@ def read_picture(path, desc=None):
         raise RuntimeError(f"the vision model didn't return JSON: {txt[:400]}") from None
 
 
+def hair_colour(measured, guessed):
+    """The measured hair colour, unless it's dark and colourless (photos flatten dark brown to
+    grey): then the vision model's guess, which keeps the hue."""
+    if measured is None:
+        return guessed or "#3b2a1e"
+    lo, hi = min(measured), max(measured)
+    if sum(measured) / 3 < 0.4 and hi - lo < 0.06 and guessed:
+        return guessed
+    return rgbhex(measured)
+
+
 def glasses_spec(g):
     """The vision model's glasses answer -> {shape, frame, color} or None."""
     if not g:
@@ -383,7 +394,7 @@ def make_spec(path, desc=None, face=None):
         "eyes": eyes_asset(iris_rgb),
         "eyes_color": rgbhex(iris_rgb),
         "hair": hair,
-        "hair_color": rgbhex(hair_rgb) if hair_rgb and hair else (r.get("hair") or {}).get("color") or "#3b2a1e",
+        "hair_color": hair_colour(hair_rgb, (r.get("hair") or {}).get("color")) if hair else "#3b2a1e",
         "eyebrows": {"thin": "eyebrow003", "thick": "eyebrow002"}.get(r.get("brows"), "eyebrow001"),
         "eyelashes": "eyelashes01",   # subtle: the painted face brings its own lashes
         "clothes": [outfit, shoes],

@@ -174,6 +174,7 @@ make3d "a woman in her 30s with short red hair, jeans and a green jacket" --body
 make3d --image my-concept.png --name ana --body human
 make3d --rebuild --name ana --body human     # after editing out/ana/human-spec.json
 make3d --image my-concept.png --name ana --body human --outfit generated   # the picture's own clothes
+make3d --image my-concept.png --name ana --body human --outfit generated --hair generated   # and hair (experimental)
 ```
 
 1. **Reading the concept.** The vision model reads sex, age, build, height, ancestry, hair
@@ -195,7 +196,11 @@ make3d --image my-concept.png --name ana --body human --outfit generated   # the
    whole character as usual (`out/<name>/trellis/`, about 15 minutes); each of its bones is
    moved onto the template's, carrying the mesh along; its outer shell minus skin, head, hair
    and armpit webbing is kept, pushed just outside the body and smoothed; the body under it
-   is removed. It keeps TRELLIS's skin weights.
+   is removed. It keeps TRELLIS's skin weights. A long skirt or gown (cloth between the legs
+   at knee height) gets 8 chains of bones round the hips, which the VRM carries as spring
+   bones with the legs as colliders: the cloth swings and the legs push it aside.
+   `--hair generated` (experimental) takes the hair from TRELLIS too, matched to the head by
+   the eyes; short, stiff styles work, long hair often comes out patchy.
 6. **Humanoid creatures.** The vision model also reads the species (elf, orc, goblin, dwarf,
    troll), ears, tusks and beard. Each species pushes MakeHuman's sliders further before the
    face fit (a dwarf's short limbs and broad shoulders, an orc's jaw, brow and neck; pointed

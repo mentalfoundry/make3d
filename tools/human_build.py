@@ -96,7 +96,7 @@ info.update(
     eyelashes=asset("eyelashes", SPEC.get("eyelashes")),
     teeth="teeth_base/teeth_base.mhclo",
     tongue="tongue01/tongue01.mhclo",
-    hair=asset("hair", SPEC.get("hair")),
+    hair="" if SPEC.get("hair_from_outfit") else asset("hair", SPEC.get("hair")),   # (or TRELLIS's: fit_outfit)
     clothes=[asset("clothes", c) for c in SPEC.get("clothes", [])],
     skin_mhmat=asset("skins", SPEC.get("skin"), ".mhmat"),
     skin_material_type="MAKESKIN",
@@ -857,6 +857,29 @@ def fit_outfit(path):
         Mb[b.name] = (A, np.array(h1[:]), np.array(h2[:]))
     me = t_mesh.data
     V = np.array([(t_mesh.matrix_world @ v.co)[:] for v in me.vertices])
+    # The head is nearly rigid: map it by the eyes (rig.py's joints file has TRELLIS's, from its
+    # front render) onto the template's eyeballs, with one uniform scale. Stretching it along
+    # the Head bone puts hair and hats too high, too low or off to the side.
+    jpath = os.path.join(os.path.dirname(path), os.path.splitext(os.path.basename(path))[0] + "-joints.json")
+    if os.path.isfile(jpath) and eyes_obj and "Head" in Mb:
+        try:
+            J = json.load(open(jpath))["body"]
+            lo_, hi_ = V.min(0), V.max(0)
+            S_ = max(hi_[0] - lo_[0], hi_[2] - lo_[2]) * 1.1
+            cx_, cz_ = (lo_[0] + hi_[0]) / 2, (lo_[2] + hi_[2]) / 2
+            te = [np.array((cx_ + (J[k][0] - 0.5) * S_, 0.0, cz_ + (0.5 - J[k][1]) * S_)) for k in ("l_eye", "r_eye")]
+            tb = BVHTree.FromPolygons([Vector(c) for c in V], [p.vertices[:] for p in me.polygons])
+            for e_ in te:
+                hit = tb.ray_cast(Vector((e_[0], lo_[1] - 1, e_[2])), Vector((0, 1, 0)))
+                e_[1] = hit[0].y + 0.012 if hit[0] is not None else (lo_[1] + hi_[1]) / 2
+            E_ = world_verts(eyes_obj)
+            me_ = [E_[E_[:, 0] > 0].mean(0), E_[E_[:, 0] < 0].mean(0)]
+            k_ = np.linalg.norm(me_[0] - me_[1]) / max(np.linalg.norm(te[0] - te[1]), 1e-4)
+            if 0.5 < k_ < 2.0:
+                Mb["Head"] = (np.eye(3) * k_, (te[0] + te[1]) / 2, (me_[0] + me_[1]) / 2)
+                log(f"outfit: head matched by the eyes (scale {k_:.2f})")
+        except (KeyError, ValueError, IndexError) as e:
+            log(f"outfit: head kept on its bone ({e})")
     acc, wsum = np.zeros_like(V), np.zeros(len(V))
     gname = {g.index: g.name for g in t_mesh.vertex_groups}
     for v in me.vertices:
@@ -959,6 +982,32 @@ def fit_outfit(path):
         if all(tbvh.ray_cast(c_ + d_ * 0.02, d_, 0.6)[0] is not None for d_ in
                (nrm, -nrm, Vector((0, -1, 0)), Vector((0, 1, 0)), Vector((1, 0, 0)), Vector((-1, 0, 0)))):
             inner[p.index] = True
+    hair_keep = np.zeros(nP, bool)
+    if SPEC.get("hair_from_outfit"):
+        # TRELLIS's hair: hair-coloured, anywhere on the head or hanging down, but never over the
+        # face itself (between the brows and the chin, in front)
+        E = world_verts(eyes_obj) if eyes_obj else None
+        brow_z = (E[:, 2].mean() + 0.03) if E is not None else head_z + 0.12
+        teeth_ = part("Teeth")
+        chin_z = (np.mean([(teeth_.matrix_world @ v.co).z for v in teeth_.data.vertices]) - 0.05) if teeth_ \
+            else head_z + 0.02
+        hy = (rig.matrix_world @ head_b.head_local).y if head_b else 0.0
+        face_zone = (np.abs(cen[:, 0]) < 0.06) & (cen[:, 2] < brow_z) & (cen[:, 2] > chin_z) & (cen[:, 1] < hy - 0.02)
+        # above the brows (outside the face) TRELLIS's head is hair whatever its colour (blonde is
+        # close to skin); below, long hair by colour, and never at the hands
+        near_hand = np.zeros(nP, bool)
+        for hn in ("LeftHand", "RightHand", "LeftForeArm", "RightForeArm"):
+            hb_ = rig.data.bones.get(hn)
+            if hb_:
+                near_hand |= np.linalg.norm(cen - np.array((rig.matrix_world @ hb_.head_local)[:]), axis=1) < 0.15
+        # (not the ears: skin-coloured, at the sides, by the template's ears)
+        ears = (dskin < 16) & (np.abs(cen[:, 0]) > 0.055) & (cen[:, 2] < brow_z + 0.03)
+        scalp = (cen[:, 2] > brow_z - 0.01) & ~face_zone & ~ears
+        hair_keep = ~face_zone & ~near_hand & (scalp | ((dhair < 22) & (dhair < dskin - 6) & (cen[:, 2] > pit_z - 0.35)))
+        is_head &= ~hair_keep
+        is_hair &= ~hair_keep
+        is_skin &= ~hair_keep
+        log(f"outfit: keeping {int(hair_keep.sum()):,} faces of hair")
     beard = np.zeros(nP, bool)
     if SPEC.get("beard_from_outfit"):   # (the beard accessory, make_beard, is the default)
         # the beard: hair-coloured, on the front of the face below the nose, down onto the chest
@@ -1009,7 +1058,9 @@ def fit_outfit(path):
     nb = [[f2.index for e in f.edges for f2 in e.link_faces if f2 is not f] for f in bm.faces]
     for _ in range(2):
         keep = np.array([keep[i] if not nb[i] else (keep[nb[i]].mean() + keep[i]) / 2 >= 0.5 for i in range(nP)])
-    keep |= beard   # all of the beard (its hidden layers sit behind the visible ones anyway)
+    keep |= beard | hair_keep   # all of the beard and hair (their hidden layers sit behind anyway)
+    if SPEC.get("outfit_clothes") is False:   # only the hair from TRELLIS (library clothes)
+        keep &= hair_keep
     seen = np.zeros(nP, bool)
     small = []
     total = max(1, int(keep.sum()))
@@ -1041,7 +1092,7 @@ def fit_outfit(path):
         bpy.data.objects.remove(t_mesh, do_unlink=True)
         return None
     lay = bm.faces.layers.int.new("m3d_beard")   # survives the deletions: later clean-ups leave the beard
-    for i in np.where(beard)[0]:
+    for i in np.where(beard | hair_keep)[0]:
         bm.faces[i][lay] = 1
     bmesh.ops.delete(bm, geom=[bm.faces[i] for i in np.where(~keep)[0]], context="FACES")
     bm.to_mesh(me)
@@ -1072,6 +1123,8 @@ def fit_outfit(path):
         V3[i] = np.array(p0[:])
         if (V3[i] != c).any():
             moved.append(i)
+    floor_z = cur[skin_v, 2].min()   # a hem TRELLIS let pool below the feet stops at the floor
+    V3[:, 2] = np.maximum(V3[:, 2], floor_z + 0.003)
     me.vertices.foreach_set("co", V3.ravel())
     me.update()
     if True:   # pushing crumples the cloth (and TRELLIS's is crumpled already): smooth, re-lift
@@ -1160,6 +1213,25 @@ def fit_outfit(path):
     for g in list(t_mesh.vertex_groups):
         if g.name not in rig.data.bones:
             t_mesh.vertex_groups.remove(g)
+    al = me.attributes.get("m3d_beard")
+    if al is not None:   # hair and beard hang from the head, neck and upper back only (no T-pose wings)
+        fv = np.zeros(len(me.polygons), int)
+        al.data.foreach_get("value", fv)
+        hv = sorted({vi for p in me.polygons if fv[p.index] for vi in p.vertices})
+        keep_g = {t_mesh.vertex_groups[b].index: b for b in ("Head", "Neck", "Spine2", "Spine1") if b in t_mesh.vertex_groups}
+        for vi in hv:
+            v = me.vertices[vi]
+            ws = [(g.group, g.weight) for g in v.groups]
+            tot = sum(w for gi, w in ws if gi in keep_g)
+            for gi, w in ws:
+                if gi not in keep_g:
+                    t_mesh.vertex_groups[gi].remove([vi])
+            if tot <= 1e-6:
+                t_mesh.vertex_groups.get("Neck", t_mesh.vertex_groups[0]).add([vi], 1.0, "REPLACE") if keep_g else None
+            else:
+                for gi, w in ws:
+                    if gi in keep_g:
+                        t_mesh.vertex_groups[gi].add([vi], w / tot, "REPLACE")
     # armpit webbing (TRELLIS fuses A-pose arms to the torso): half arm, half torso, and not
     # the garment's colour; a T-pose would stretch it into fins. Sleeves match the garment.
     aw = np.zeros(len(me.vertices))
@@ -1221,10 +1293,83 @@ def fit_outfit(path):
     return t_mesh
 
 
+SKIRT_CHAINS, SKIRT_LINKS = 8, 3
+
+
+def add_skirt_bones(outfit):
+    """A long skirt or gown can't follow the legs (it would split between them): if the outfit
+    hangs between the legs at knee height, 8 chains of 3 bones around the hips take over its
+    lower part, blended from the legs' weights by height. human_vrm.py makes them VRM spring
+    bones, with the legs as colliders, so the cloth swings and the legs push it aside."""
+    bones = rig.data.bones
+    if not all(b in bones for b in ("Hips", "LeftLeg", "RightLeg", "LeftUpLeg")):
+        return 0
+    W = rig.matrix_world
+    knee_z = ((W @ bones["LeftLeg"].head_local).z + (W @ bones["RightLeg"].head_local).z) / 2
+    hip = W @ bones["Hips"].head_local
+    me = outfit.data
+    V = np.array([v.co[:] for v in me.vertices])   # (the outfit is in world space)
+    between = (np.abs(V[:, 0]) < 0.03) & (np.abs(V[:, 2] - knee_z) < 0.06)
+    if between.sum() < 5:
+        return 0
+    root_z = (W @ bones["LeftUpLeg"].head_local).z - 0.02
+    hem_z = V[:, 2].min() + 0.02
+    if root_z - hem_z < 0.2:
+        return 0
+    ob = BVHTree.FromPolygons([Vector(c) for c in V], [p.vertices[:] for p in me.polygons])
+    cx, cy = hip.x, hip.y
+
+    def inside(theta, z):   # a point 1.5 cm inside the cloth, out from the middle at angle theta
+        d = Vector((math.cos(theta), math.sin(theta), 0))
+        far = Vector((cx, cy, z)) + d * 0.6
+        hit = ob.ray_cast(far, -d, 0.6)
+        r = ((hit[0] - Vector((cx, cy, z))).length - 0.015) if hit[0] is not None else 0.12
+        return Vector((cx, cy, z)) + d * max(0.05, r)
+
+    zs = np.linspace(root_z, hem_z, SKIRT_LINKS + 1)
+    select_only(rig, active=rig)
+    bpy.ops.object.mode_set(mode="EDIT")
+    eb = rig.data.edit_bones
+    inv = W.inverted()
+    for i in range(SKIRT_CHAINS):
+        th = 2 * math.pi * i / SKIRT_CHAINS
+        parent = eb["Hips"]
+        for j in range(SKIRT_LINKS):
+            b = eb.new(f"Skirt{i}_{j}")
+            b.head, b.tail = inv @ inside(th, zs[j]), inv @ inside(th, zs[j + 1])
+            b.parent = parent
+            b.use_connect = j > 0
+            b.use_deform = True
+            parent = b
+        end = eb.new(f"Skirt{i}_{SKIRT_LINKS}")   # an end bone: a spring joint needs a child for its length
+        end.head = parent.tail
+        end.tail = parent.tail + (parent.tail - parent.head).normalized() * 0.03
+        end.parent, end.use_connect, end.use_deform = parent, True, False
+    bpy.ops.object.mode_set(mode="OBJECT")
+    # weights: below the hips the skirt chains take over, fully by the hem
+    ang = np.arctan2(V[:, 1] - cy, V[:, 0] - cx) % (2 * math.pi)
+    seg = 2 * math.pi / SKIRT_CHAINS
+    s_ = np.clip((root_z - V[:, 2]) / 0.25, 0, 1) ** 1.5
+    for vi in (int(i) for i in np.where(s_ > 0.01)[0]):
+        v = me.vertices[vi]
+        for g in list(v.groups):
+            outfit.vertex_groups[g.group].add([vi], float(g.weight * (1 - s_[vi])), "REPLACE")
+        a0 = int(ang[vi] // seg) % SKIRT_CHAINS
+        a1, fa = (a0 + 1) % SKIRT_CHAINS, (ang[vi] % seg) / seg
+        t = np.clip((root_z - V[vi, 2]) / (root_z - hem_z) * SKIRT_LINKS, 0, SKIRT_LINKS - 1e-3)
+        j0 = int(t)
+        for ci, cw in ((a0, 1 - fa), (a1, fa)):
+            g = outfit.vertex_groups.get(f"Skirt{ci}_{j0}") or outfit.vertex_groups.new(name=f"Skirt{ci}_{j0}")
+            g.add([vi], float(s_[vi] * cw), "ADD")
+    log(f"skirt: {SKIRT_CHAINS} chains of {SKIRT_LINKS} bones from {root_z:.2f} to {hem_z:.2f} m")
+    return SKIRT_CHAINS
+
+
 if SPEC.get("outfit"):
     o_obj = fit_outfit(SPEC["outfit"])
     if o_obj:
         parts.append(o_obj)
+        add_skirt_bones(o_obj)
 
 
 def make_tusks():
@@ -1356,10 +1501,24 @@ def make_beard(b):
     body.data.vertices.foreach_get("normal", N.ravel())
     x, y, z = cur[:, 0], cur[:, 1], cur[:, 2]
     lips = (np.abs(x) < mw * 1.15) & (z > mz - 0.011) & (z < mz + 0.006)
-    region = skin & (y < hpos.y + 0.03) & (z > hpos.z - 0.05) & ~lips & (
+    # down to ~3.5 cm under the chin (the chin is ~5 cm under the mouth), not the whole neck
+    under = z < mz - 0.05   # below the chin: only the front of the throat, not round the neck
+    region = skin & (y < hpos.y + 0.03) & (z > mz - 0.085) & ~lips & (np.abs(x) < 0.066) \
+        & ~(under & ((y > hpos.y - 0.01) | (np.abs(x) > 0.05))) & (
         (z < mz + 0.017) | ((np.abs(x) < mw * 1.4) & (z < mz + 0.023))      # the moustache, up to the nose
         | ((np.abs(x) > mw * 1.7) & (z < mz + 0.04)))
-    faces = [list(p.vertices) for p in body.data.polygons if all(region[i] for i in p.vertices)]
+    # each outer layer covers a ring less than the one under it: the edges thin out like hair
+    edges_b = np.zeros(len(body.data.edges) * 2, int)
+    body.data.edges.foreach_get("vertices", edges_b)
+    edges_b = edges_b.reshape(-1, 2)
+    rings = [region]
+    for _ in range(2):
+        r_ = rings[-1].copy()
+        bad = rings[-1][edges_b[:, 0]] != rings[-1][edges_b[:, 1]]
+        r_[edges_b[bad].ravel()] = False
+        rings.append(r_)
+    layer_faces = [[list(p.vertices) for p in body.data.polygons if all(rg[i] for i in p.vertices)] for rg in rings]
+    faces = layer_faces[0]
     if len(faces) < 50:
         log("beard skipped: no lower face found")
         return None
@@ -1374,8 +1533,9 @@ def make_beard(b):
     for k, off in enumerate(offsets):
         o0 = len(verts)
         verts += [tuple(p) for p in P0 + N0 * off]
-        polys += [[o0 + remap[i] for i in f] for f in faces]
-        mats += [0 if k == 0 else 1] * len(faces)
+        lf = layer_faces[2 - k]   # the solid layer is the smallest: the strand layers make the edges
+        polys += [[o0 + remap[i] for i in f] for f in lf]
+        mats += [0 if k == 0 else 1] * len(lf)
         layer_of.append((o0, off))
     curtain = []
     if long_:   # a curtain from the lowest edge of the beard, clear of the chest

@@ -158,6 +158,10 @@ def main():
     ap.add_argument("--outfit", choices=["library", "generated"], default="library",
                     help="--body human: library: the nearest of MakeHuman's outfits (fast; default). generated: "
                          "the concept's own clothes, built by TRELLIS and fitted over the body (about 15 min more)")
+    ap.add_argument("--hair", choices=["library", "generated"], default="library",
+                    help="--body human: library: the nearest of MakeHuman's ten haircuts (default). generated "
+                         "(experimental): the concept's own hair from TRELLIS (runs it if --outfit isn't generated "
+                         "too); works for short, stiff styles, long hair often ends up patchy")
     ap.add_argument("--rebuild", action="store_true",
                     help="--body human: build again from the existing human-spec.json (after editing it)")
     ap.add_argument("--no-facepaint", action="store_true",
@@ -192,7 +196,7 @@ def main():
     rig = not a.prop and not a.no_rig
     res = a.resolution or (512 if a.prop else 1024)
     if human:
-        gen = a.outfit == "generated" and not (a.rebuild and os.path.isfile(os.path.join(out, "trellis", f"{name}.blend")))
+        gen = "generated" in (a.outfit, a.hair) and not (a.rebuild and os.path.isfile(os.path.join(out, "trellis", f"{name}.blend")))
         secs = {"concept": 35 if makes_concept else 0, "spec": 0 if a.rebuild else 40,
                 "outfit": 900 if gen else 0, "build": 25, "preview": 20}
     else:
@@ -313,7 +317,7 @@ def make_human(a, name, out, t0, concept, phase):
         sys.exit(f"no {spec} to rebuild from")
     tdir = os.path.join(out, "trellis")
     tblend = os.path.join(tdir, f"{name}.blend")
-    if a.outfit == "generated":
+    if "generated" in (a.outfit, a.hair):
         if not os.path.isfile(tblend):
             src = concept or next((os.path.join(out, f) for f in os.listdir(out) if f.startswith("concept.")), None)
             if not src:
@@ -329,13 +333,17 @@ def make_human(a, name, out, t0, concept, phase):
             blender("rig.py", os.path.join(tdir, "unrigged", f"{name}.glb"), tdir, "--name", name)
         import json as _json
         sp = _json.load(open(spec))
-        sp["outfit"], sp["clothes"] = tblend, []
+        sp["outfit"] = tblend
+        sp["outfit_clothes"] = a.outfit == "generated"
+        sp["hair_from_outfit"] = a.hair == "generated"
+        sp["clothes"] = [] if a.outfit == "generated" else (sp.get("library_clothes") or sp.get("clothes") or [])
         _json.dump(sp, open(spec, "w"), indent=2)
     else:
         import json as _json
         sp = _json.load(open(spec))
-        if sp.get("outfit"):   # back to the library's clothes
-            sp.pop("outfit")
+        if sp.get("outfit"):   # back to the library's clothes and hair
+            for k in ("outfit", "outfit_clothes", "hair_from_outfit"):
+                sp.pop(k, None)
             sp["clothes"] = sp.get("library_clothes") or sp.get("clothes") or []
             _json.dump(sp, open(spec, "w"), indent=2)
     log("template human: body, face fit and paint, hair, clothes, face shapes")
