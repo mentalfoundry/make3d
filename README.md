@@ -196,13 +196,20 @@ make3d --image my-concept.png --name ana --body human --outfit generated   # the
    moved onto the template's, carrying the mesh along; its outer shell minus skin, head, hair
    and armpit webbing is kept, pushed just outside the body and smoothed; the body under it
    is removed. It keeps TRELLIS's skin weights.
-6. **A face that moves.** The 52 ARKit face shapes and the Oculus visemes, carried onto the
+6. **Humanoid creatures.** The vision model also reads the species (elf, orc, goblin, dwarf,
+   troll), ears, tusks and beard. Each species pushes MakeHuman's sliders further before the
+   face fit (a dwarf's short limbs and broad shoulders, an orc's jaw, brow and neck; pointed
+   ears from the ear sliders), and the face portrait keeps fantasy skin colours. Tusks are an
+   accessory that drops with the jaw. Beards are grown from the template's own lower face in
+   three layers of hair strands (a long one gets a curtain under the chin) and follow the
+   jaw and lips; the face is then painted above the mouth only. Stubble stays painted.
+7. **A face that moves.** The 52 ARKit face shapes and the Oculus visemes, carried onto the
    eyes, teeth, tongue and lashes; a Mixamo-named skeleton in a T-pose.
 
 About 2 minutes from a picture (TRELLIS characters take 10-20). `makevrm` turns them into
 voice avatars with real mouth shapes and eyes that follow a gaze; in character packs set
 `model.body: human`, and looks keep the same body and face in other library clothes.
-Limits for now: people only; library hair is the nearest of ten cuts; generated outfits keep
+Limits for now: humanoids only (no tails, wings or animal legs); library hair is the nearest of ten cuts; generated outfits keep
 TRELLIS's creases and a long skirt follows the legs (no cloth bones yet).
 
 ### Styles: `--style`

@@ -303,6 +303,47 @@ def find_normal(mat):
     return None
 
 
+def plain_material(mat, base, normal=None, rough=0.6, alpha=None, spec=0.4):
+    """Replace a material with Principled BSDF + textures: what glTF (and VRM) carry.
+    alpha: None (opaque), "clip" (cut-out at 0.5: hair cards, which sort badly when blended)
+    or "blend" (thin see-through strips: brows, lashes)."""
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    nt.links.new(bsdf.outputs[0], out.inputs[0])
+    bsdf.inputs["Roughness"].default_value = rough
+    if "Specular IOR Level" in bsdf.inputs:
+        bsdf.inputs["Specular IOR Level"].default_value = spec
+    if base is not None:
+        tex = nt.nodes.new("ShaderNodeTexImage")
+        tex.image = base
+        nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+        if alpha == "clip":   # Math Round = glTF alphaMode MASK, cutoff 0.5
+            rnd = nt.nodes.new("ShaderNodeMath")
+            rnd.operation = "ROUND"
+            nt.links.new(tex.outputs["Alpha"], rnd.inputs[0])
+            nt.links.new(rnd.outputs[0], bsdf.inputs["Alpha"])
+        elif alpha:
+            nt.links.new(tex.outputs["Alpha"], bsdf.inputs["Alpha"])
+    if normal is not None:
+        normal.colorspace_settings.name = "Non-Color"
+        nt_ = nt.nodes.new("ShaderNodeTexImage")
+        nt_.image = normal
+        nm = nt.nodes.new("ShaderNodeNormalMap")
+        nt.links.new(nt_.outputs["Color"], nm.inputs["Color"])
+        nt.links.new(nm.outputs["Normal"], bsdf.inputs["Normal"])
+    if alpha:
+        if hasattr(mat, "surface_render_method"):
+            mat.surface_render_method = "BLENDED" if alpha == "blend" else "DITHERED"
+        mat.use_backface_culling = False
+    else:
+        if hasattr(mat, "surface_render_method"):
+            mat.surface_render_method = "DITHERED"
+        mat.use_backface_culling = True
+    return mat
+
+
 # ------------------------------------------------------------------ 2. face fit
 # Each MakeHuman face slider is a linear vertex offset, so the face landmarks of the model move
 # linearly with the sliders: solve for the sliders that move them onto the concept's (aligned)
@@ -535,7 +576,7 @@ def paint_face(concept):
                         "--strict", "--base", bpath]
                        + (["--skin", ",".join(str(int(v * 255)) for v in hexrgb(SPEC["skin_color"]))]
                           if SPEC.get("beard") and SPEC.get("skin_color") else [])
-                       + (["--no-lower"] if SPEC.get("beard") and SPEC.get("outfit") else []),
+                       + (["--no-lower"] if (SPEC.get("beard") or {}).get("length") in ("short", "long") else []),
                        capture_output=True, text=True, timeout=600)
     try:
         res = json.loads(r.stdout.strip().splitlines()[-1])
@@ -919,7 +960,7 @@ def fit_outfit(path):
                (nrm, -nrm, Vector((0, -1, 0)), Vector((0, 1, 0)), Vector((1, 0, 0)), Vector((-1, 0, 0)))):
             inner[p.index] = True
     beard = np.zeros(nP, bool)
-    if SPEC.get("beard"):
+    if SPEC.get("beard_from_outfit"):   # (the beard accessory, make_beard, is the default)
         # the beard: hair-coloured, on the front of the face below the nose, down onto the chest
         blab = rgb_to_lab(hexrgb((SPEC["beard"] or {}).get("color") or SPEC.get("hair_color"))[None])[0]
         teeth = part("Teeth")   # a moustache starts just above the mouth: the template's teeth
@@ -1264,6 +1305,175 @@ def make_tusks():
     return obj
 
 
+def strand_texture(rgb, opaque, n=1024, count=6000, seed=1):
+    """Hair strands running down the texture (v down = down the beard), in the beard's colour with
+    darker roots. opaque: a dense, solid under-layer; else cut-out strands (alpha) for the shells."""
+    rng = np.random.default_rng(seed)
+    img = np.zeros((n, n, 4), np.float32)
+    base = np.asarray(lin(rgb), np.float32)
+    if opaque:
+        img[..., :3] = srgb(base * 0.55)
+        img[..., 3] = 1
+    for _ in range(count if not opaque else count // 2):
+        x0, y0 = rng.uniform(0, n), rng.uniform(0, n)
+        length = rng.uniform(0.04, 0.22) * n
+        amp, ph = rng.uniform(0, 4), rng.uniform(0, 6.3)
+        t = np.linspace(0, 1, int(length))
+        ys = (y0 - t * length).astype(int)                 # rows are bottom-up: a strand runs down
+        xs = (x0 + amp * np.sin(ph + t * 6)).astype(int)
+        ok = (ys >= 0) & (ys < n)
+        ys, xs = ys[ok], xs[ok] % n
+        shade = rng.uniform(0.7, 1.35)
+        c = srgb(np.clip(base * shade * (0.55 + 0.45 * t[ok][:, None]), 0, 1))   # darker at the root
+        for dx in (0, 1):
+            img[ys, (xs + dx) % n, :3] = c
+            img[ys, (xs + dx) % n, 3] = 1
+    return img
+
+
+def make_beard(b):
+    """A beard grown from the template's own lower face: the jaw, chin, upper lip and lower
+    cheeks (not the lips) offset outwards in three layers (a solid one under two of cut-out
+    strands), plus, for a long beard, a curtain hanging from under the chin. Every vertex takes
+    the shape keys of the skin it grew from, so the beard moves with the jaw and lips."""
+    length = (b or {}).get("length") or "short"
+    if length == "stubble":
+        return None   # painted with the face
+    # the hair colour measured from the picture beats the vision model's guess (it says "#ff0000")
+    rgb = hexrgb((SPEC.get("hair_color") if SPEC.get("hair") else None) or (b or {}).get("color"), (0.25, 0.15, 0.08))
+    teeth = part("Teeth")
+    hb = rig.data.bones.get("Head")
+    if not teeth or not hb:
+        log("beard skipped: no teeth or head bone to place it by")
+        return None
+    T = np.array([(teeth.matrix_world @ v.co)[:] for v in teeth.data.vertices])
+    mz, mw = T[:, 2].mean(), (T[:, 0].max() - T[:, 0].min()) / 2
+    hpos = rig.matrix_world @ hb.head_local
+    cur = world_verts(body)
+    skin = np.zeros(len(cur), bool)
+    skin[body_only_vertices()] = True
+    N = np.zeros_like(cur)
+    body.data.vertices.foreach_get("normal", N.ravel())
+    x, y, z = cur[:, 0], cur[:, 1], cur[:, 2]
+    lips = (np.abs(x) < mw * 1.15) & (z > mz - 0.011) & (z < mz + 0.006)
+    region = skin & (y < hpos.y + 0.03) & (z > hpos.z - 0.05) & ~lips & (
+        (z < mz + 0.017) | ((np.abs(x) < mw * 1.4) & (z < mz + 0.023))      # the moustache, up to the nose
+        | ((np.abs(x) > mw * 1.7) & (z < mz + 0.04)))
+    faces = [list(p.vertices) for p in body.data.polygons if all(region[i] for i in p.vertices)]
+    if len(faces) < 50:
+        log("beard skipped: no lower face found")
+        return None
+    used = sorted({i for f in faces for i in f})
+    remap = {v: k for k, v in enumerate(used)}
+    keys = body.data.shape_keys.key_blocks if body.data.shape_keys else []
+    key_co = {kb.name: np.array([kb.data[i].co[:] for i in used]) for kb in list(keys)[1:]}
+    P0, N0 = cur[used], N[used]
+    long_ = length == "long"
+    offsets = (0.003, 0.006, 0.010) if long_ else (0.002, 0.004, 0.0065)
+    verts, polys, mats, layer_of = [], [], [], []
+    for k, off in enumerate(offsets):
+        o0 = len(verts)
+        verts += [tuple(p) for p in P0 + N0 * off]
+        polys += [[o0 + remap[i] for i in f] for f in faces]
+        mats += [0 if k == 0 else 1] * len(faces)
+        layer_of.append((o0, off))
+    curtain = []
+    if long_:   # a curtain from the lowest edge of the beard, clear of the chest
+        cbvh = BVHTree.FromPolygons([Vector(c) for c in cur], [list(p.vertices) for p in body.data.polygons
+                                                                if all(skin[i] for i in p.vertices)])
+        edges = {}
+        for f in faces:
+            for a_, b_ in zip(f, f[1:] + f[:1]):
+                e = tuple(sorted((a_, b_)))
+                edges[e] = edges.get(e, 0) + 1
+        bottom = [e for e, c in edges.items() if c == 1 and all(z[i] < mz - 0.02 and y[i] < hpos.y - 0.02
+                                                                and abs(x[i]) < 0.06 for i in e)]   # under the chin, in front
+        drop = 0.13
+        for a_, b_ in bottom:
+            rows = []
+            for v_ in (a_, b_):
+                col = [len(verts) + 0]
+                top = P0[remap[v_]] + N0[remap[v_]] * offsets[-1]
+                pts = []
+                for t in (0.0, 0.5, 1.0):
+                    p_ = top + np.array((0, -0.01 * t, -drop * t))
+                    hit = cbvh.ray_cast(Vector((p_[0], -5, p_[2])), Vector((0, 1, 0)))
+                    if hit[0] is not None:
+                        p_[1] = min(p_[1], hit[0].y - 0.015)
+                    pts.append(p_)
+                rows.append(pts)
+            o0 = len(verts)
+            for pts in rows:
+                verts += [tuple(p_) for p_ in pts]
+            for r_ in range(2):
+                polys.append([o0 + r_, o0 + r_ + 1, o0 + 3 + r_ + 1, o0 + 3 + r_])
+                mats.append(1)
+            curtain.append((o0, a_, b_))
+    me = bpy.data.meshes.new(f"{NAME}-beard")
+    me.from_pydata(verts, [], polys)
+    me.update()
+    for p_, m_ in zip(me.polygons, mats):
+        p_.material_index = m_
+        p_.use_smooth = True
+    V = np.array(verts)
+    # UVs wrapped round the face (u) and down the beard (v), so strands hang down
+    ang = np.arctan2(V[:, 0], -(V[:, 1] - hpos.y))
+    zt, zb = V[:, 2].max(), V[:, 2].min()
+    U = np.stack([0.5 + ang / np.pi * 1.2, (V[:, 2] - zb) / max(zt - zb, 1e-4)], 1)
+    uvl = me.uv_layers.new(name="UVMap")
+    for p_ in me.polygons:
+        lay_shift = 0.37 * next((k for k, (o0, _) in enumerate(layer_of) if p_.vertices[0] >= o0 and
+                                 (k + 1 == len(layer_of) or p_.vertices[0] < layer_of[k + 1][0])), 0)
+        for li, vi in zip(p_.loop_indices, p_.vertices):
+            uvl.data[li].uv = (U[vi, 0] + lay_shift, U[vi, 1])
+    obj = bpy.data.objects.new(f"{NAME}.beard", me)
+    scene.collection.objects.link(obj)
+    obj["m3d_glasses"] = True   # (its own materials)
+    # shape keys: each layer vertex moves like its skin vertex; the curtain like its edge's
+    if key_co:
+        obj.shape_key_add(name="Basis", from_mix=False)
+        for name_, kc in key_co.items():
+            dl = kc - np.array([keys[0].data[i].co[:] for i in used])
+            if np.abs(dl).max() < 1e-6:
+                continue
+            sk = obj.shape_key_add(name=name_, from_mix=False)
+            co = V.copy()
+            for o0, off in layer_of:
+                co[o0:o0 + len(used)] += dl
+            for o0, a_, b_ in curtain:
+                co[o0:o0 + 3] += dl[remap[a_]]
+                co[o0 + 3:o0 + 6] += dl[remap[b_]]
+            sk.data.foreach_set("co", co.ravel())
+    # weights: the skin's (head and neck), the curtain on the head
+    names = {g.index: g.name for g in body.vertex_groups if g.name in rig.data.bones}
+    for gi, gname in names.items():
+        obj.vertex_groups.new(name=gname)
+    for vi in used:
+        for g in body.data.vertices[vi].groups:
+            if g.group in names and g.weight > 0:
+                for o0, _ in layer_of:
+                    obj.vertex_groups[names[g.group]].add([o0 + remap[vi]], g.weight, "REPLACE")
+    if curtain:
+        hg = obj.vertex_groups.get("Head") or obj.vertex_groups.new(name="Head")
+        hg.add([o0 + j for o0, _, _ in curtain for j in range(6)], 1.0, "REPLACE")
+    obj.modifiers.new("Armature", "ARMATURE").object = rig
+    obj.parent = rig
+    obj.matrix_parent_inverse = rig.matrix_world.inverted()
+    for k, opaque in enumerate((True, False)):
+        mat = bpy.data.materials.new(f"{NAME}-beard{k}")
+        img = new_image(f"{NAME}-beard{k}", strand_texture(rgb, opaque, seed=3 + k))
+        plain_material(mat, img, None, rough=0.7, alpha=None if opaque else "clip", spec=0.25)
+        me.materials.append(mat)
+    log(f"beard: {length}, {len(faces):,} faces of the lower face in {len(offsets)} layers"
+        + (f", a {len(curtain)}-strip curtain" if curtain else "") + f", {len(key_co)} shape keys followed")
+    return obj
+
+
+if SPEC.get("beard") and (SPEC["beard"] or {}).get("length") != "stubble":
+    bd = make_beard(SPEC["beard"])
+    if bd:
+        parts.append(bd)
+
 if SPEC.get("tusks"):
     tk = make_tusks()
     if tk:
@@ -1356,47 +1566,6 @@ bpy.ops.object.mode_set(mode="OBJECT")
 log("T-pose rest")
 
 # ------------------------------------------------------------------ 5. plain materials
-def plain_material(mat, base, normal=None, rough=0.6, alpha=None, spec=0.4):
-    """Replace a material with Principled BSDF + textures: what glTF (and VRM) carry.
-    alpha: None (opaque), "clip" (cut-out at 0.5: hair cards, which sort badly when blended)
-    or "blend" (thin see-through strips: brows, lashes)."""
-    nt = mat.node_tree
-    nt.nodes.clear()
-    out = nt.nodes.new("ShaderNodeOutputMaterial")
-    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-    nt.links.new(bsdf.outputs[0], out.inputs[0])
-    bsdf.inputs["Roughness"].default_value = rough
-    if "Specular IOR Level" in bsdf.inputs:
-        bsdf.inputs["Specular IOR Level"].default_value = spec
-    if base is not None:
-        tex = nt.nodes.new("ShaderNodeTexImage")
-        tex.image = base
-        nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
-        if alpha == "clip":   # Math Round = glTF alphaMode MASK, cutoff 0.5
-            rnd = nt.nodes.new("ShaderNodeMath")
-            rnd.operation = "ROUND"
-            nt.links.new(tex.outputs["Alpha"], rnd.inputs[0])
-            nt.links.new(rnd.outputs[0], bsdf.inputs["Alpha"])
-        elif alpha:
-            nt.links.new(tex.outputs["Alpha"], bsdf.inputs["Alpha"])
-    if normal is not None:
-        normal.colorspace_settings.name = "Non-Color"
-        nt_ = nt.nodes.new("ShaderNodeTexImage")
-        nt_.image = normal
-        nm = nt.nodes.new("ShaderNodeNormalMap")
-        nt.links.new(nt_.outputs["Color"], nm.inputs["Color"])
-        nt.links.new(nm.outputs["Normal"], bsdf.inputs["Normal"])
-    if alpha:
-        if hasattr(mat, "surface_render_method"):
-            mat.surface_render_method = "BLENDED" if alpha == "blend" else "DITHERED"
-        mat.use_backface_culling = False
-    else:
-        if hasattr(mat, "surface_render_method"):
-            mat.surface_render_method = "DITHERED"
-        mat.use_backface_culling = True
-    return mat
-
-
 hair_rgb = hexrgb(SPEC.get("hair_color"), (0.25, 0.17, 0.11))
 for o in [body] + parts:
     kind = "Basemesh" if o is body else ObjectService.get_object_type(o)
