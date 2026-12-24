@@ -922,10 +922,12 @@ def fit_outfit(path):
     if SPEC.get("beard"):
         # the beard: hair-coloured, on the front of the face below the nose, down onto the chest
         blab = rgb_to_lab(hexrgb((SPEC["beard"] or {}).get("color") or SPEC.get("hair_color"))[None])[0]
-        nose_z = head_z + 0.45 * (cen[:, 2].max() - head_z)
+        teeth = part("Teeth")   # a moustache starts just above the mouth: the template's teeth
+        nose_z = (np.mean([(teeth.matrix_world @ v.co).z for v in teeth.data.vertices]) + 0.012 if teeth
+                  else head_z + 0.3 * (cen[:, 2].max() - head_z))
         head_y = (rig.matrix_world @ head_b.head_local).y if head_b else 0.0
         dbeard = np.minimum(np.linalg.norm(lab - blab, axis=1), dhair)
-        beard = (dbeard < 26) & (dbeard < dskin) & (cen[:, 2] < nose_z) \
+        beard = (dbeard < 20) & (dbeard < dskin - 6) & (cen[:, 2] < nose_z) \
             & (cen[:, 2] > neck_z - 0.25) & (cen[:, 1] < head_y)
         is_head &= ~beard
         is_hair &= ~beard
@@ -966,6 +968,7 @@ def fit_outfit(path):
     nb = [[f2.index for e in f.edges for f2 in e.link_faces if f2 is not f] for f in bm.faces]
     for _ in range(2):
         keep = np.array([keep[i] if not nb[i] else (keep[nb[i]].mean() + keep[i]) / 2 >= 0.5 for i in range(nP)])
+    keep |= beard   # all of the beard (its hidden layers sit behind the visible ones anyway)
     seen = np.zeros(nP, bool)
     small = []
     total = max(1, int(keep.sum()))
@@ -996,6 +999,9 @@ def fit_outfit(path):
         log(f"outfit skipped: only {int(keep.sum())} faces look like clothes")
         bpy.data.objects.remove(t_mesh, do_unlink=True)
         return None
+    lay = bm.faces.layers.int.new("m3d_beard")   # survives the deletions: later clean-ups leave the beard
+    for i in np.where(beard)[0]:
+        bm.faces[i][lay] = 1
     bmesh.ops.delete(bm, geom=[bm.faces[i] for i in np.where(~keep)[0]], context="FACES")
     bm.to_mesh(me)
     bm.free()
@@ -1157,7 +1163,8 @@ def fit_outfit(path):
                             if f2.index not in seen_f:
                                 seen_f.add(f2.index)
                                 stack.append(f2)
-                if len(comp) < 150:
+                bl = bm.faces.layers.int.get("m3d_beard")
+                if len(comp) < 150 and not (bl and any(g_[bl] for g_ in comp)):
                     drop += comp
             if drop:
                 bmesh.ops.delete(bm, geom=drop, context="FACES")
@@ -1178,6 +1185,89 @@ if SPEC.get("outfit"):
     if o_obj:
         parts.append(o_obj)
 
+
+def make_tusks():
+    """Two tusks from the lower canines, curving up in front of the upper lip. They take the
+    lower teeth's shape keys (each tusk moves like its nearest lower tooth), so they drop with
+    the jaw when the mouth opens."""
+    teeth = part("Teeth")
+    if not teeth:
+        log("tusks skipped: no teeth")
+        return None
+    T = np.array([(teeth.matrix_world @ v.co)[:] for v in teeth.data.vertices])
+    zmid = np.median(T[:, 2])
+    low = T[:, 2] < zmid
+    hw = (T[:, 0].max() - T[:, 0].min()) / 2
+    cur = world_verts(body)
+    skin = np.zeros(len(cur), bool)
+    skin[body_only_vertices()] = True
+    bpolys = [list(p.vertices) for p in body.data.polygons if all(skin[i] for i in p.vertices)]
+    bvh = BVHTree.FromPolygons([Vector(c) for c in cur], bpolys)
+    bm = bmesh.new()
+    keys = teeth.data.shape_keys.key_blocks[1:] if teeth.data.shape_keys else []
+    anchors = []
+    for side in (1, -1):
+        x = side * 0.62 * hw
+        sel = low & (np.abs(T[:, 0] - x) < 0.25 * hw)
+        if sel.sum() < 3:
+            continue
+        ti = np.where(sel)[0][np.argmin(T[sel, 1])]          # the most forward lower tooth there
+        base = Vector(T[ti])
+        lip = bvh.ray_cast(Vector((x, -5, base.z)), Vector((0, 1, 0)))   # rooted just in front of the lower lip
+        if lip[0] is not None:
+            base.y = min(base.y, lip[0].y + 0.001)
+        ztip = base.z + 0.016   # over the upper lip, below the nose
+        hit = bvh.ray_cast(Vector((x + side * 0.004, -5, ztip)), Vector((0, 1, 0)))
+        ytip = (hit[0].y - 0.003) if hit[0] is not None else base.y - 0.012
+        tip = Vector((x + side * 0.005, ytip, ztip))
+        d = tip - base
+        geo = bmesh.ops.create_cone(bm, cap_ends=True, segments=10, radius1=0.0065, radius2=0.001,
+                                    depth=d.length)
+        vs = geo["verts"]
+        rot = Vector((0, 0, 1)).rotation_difference(d.normalized()).to_matrix().to_4x4()
+        bmesh.ops.transform(bm, matrix=Matrix.Translation((base + tip) / 2) @ rot, verts=vs)
+        anchors.append(([v.index for v in vs], ti))
+    if not anchors:
+        bm.free()
+        log("tusks skipped: couldn't find the lower canines")
+        return None
+    me = bpy.data.meshes.new(f"{NAME}-tusks")
+    bm.to_mesh(me)
+    bm.free()
+    obj = bpy.data.objects.new(f"{NAME}.tusks", me)
+    scene.collection.objects.link(obj)
+    obj["m3d_glasses"] = True   # (made with its own material, like the glasses)
+    if keys:
+        obj.shape_key_add(name="Basis", from_mix=False)
+        base_co = np.array([v.co[:] for v in teeth.data.shape_keys.key_blocks[0].data])
+        for kb in keys:
+            sk = obj.shape_key_add(name=kb.name, from_mix=False)
+            kc = np.array([v.co[:] for v in kb.data])
+            for vis, ti in anchors:
+                dlt = Vector(kc[ti] - base_co[ti])
+                for vi in vis:
+                    sk.data[vi].co = me.vertices[vi].co + dlt
+    mat = bpy.data.materials.new(f"{NAME}-tusks")
+    mat.use_nodes = True
+    b_ = mat.node_tree.nodes["Principled BSDF"]
+    b_.inputs["Base Color"].default_value = (0.78, 0.72, 0.56, 1)
+    b_.inputs["Roughness"].default_value = 0.4
+    me.materials.append(mat)
+    for p in me.polygons:
+        p.use_smooth = True
+    vg = obj.vertex_groups.new(name="Head")
+    vg.add(list(range(len(me.vertices))), 1.0, "REPLACE")
+    obj.modifiers.new("Armature", "ARMATURE").object = rig
+    obj.parent = rig
+    obj.matrix_parent_inverse = rig.matrix_world.inverted()
+    log(f"tusks: {len(anchors)}, following the lower teeth's {len(keys)} shape keys")
+    return obj
+
+
+if SPEC.get("tusks"):
+    tk = make_tusks()
+    if tk:
+        parts.append(tk)
 
 if SPEC.get("glasses") and eyes_obj:
     gl_obj = make_glasses(SPEC["glasses"])

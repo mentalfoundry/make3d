@@ -204,7 +204,12 @@ def sample_colours(path):
 
     # cheeks and forehead; the median ignores a stray highlight or strand
     skin = np.concatenate([patch(i, face_w * 0.05) for i in (50, 280, 151)])
-    skin = np.median(skin, 0) if len(skin) else None
+    if len(skin):   # the mid-tones: highlights (strong in stylised art) and shadow aren't the skin's colour
+        lum = skin.mean(1)
+        mid = (lum >= np.percentile(lum, 25)) & (lum <= np.percentile(lum, 60))
+        skin = np.median(skin[mid] if mid.sum() > 10 else skin, 0)
+    else:
+        skin = None
     iris = None
     if len(P) >= 478:
         cols = []
@@ -270,7 +275,7 @@ NO_GLASSES = (" The person is not wearing glasses here: show the bare eyes, eyel
               "eyebrows clearly, with no glasses, frames or marks from them.")
 
 
-def face_portrait(path, out, seed=7, glasses=False, species=None):
+def face_portrait(path, out, seed=7, glasses=False, species=None, read=None):
     """A large, front-on, evenly lit picture of the character's face, redrawn by Flux from the
     concept: full-body concepts give the face ~100 pixels, too few to fit or paint from.
     Returns out, or None when no face was found."""
@@ -294,15 +299,28 @@ def face_portrait(path, out, seed=7, glasses=False, species=None):
     cv2.imwrite(tmp, crop)
     try:
         # glasses are made as a 3D accessory; painted on, they'd be flat and bend with the face
-        keep = (f" This is a fantasy {species}, not a human: keep every {species} feature exactly, its "
-                f"skin colour (even green, grey or blue), ears, nose, brow, tusks and teeth." if species and
-                species != "human" else " Keep the exact skin colour.")
-        png = lemon.edit_image(PORTRAIT + keep + (NO_GLASSES if glasses else ""), [tmp], size="1024x1024", seed=seed)[0]
+        # name only what's there: a list of possible features gets them drawn in
+        r = read or {}
+        feats = ["its exact skin colour", "nose", "brow"]
+        if r.get("ears") in ("pointed", "long pointed"):
+            feats.append(f"{r['ears']} ears")
+        if r.get("tusks"):
+            feats.append("tusks")
+        if r.get("beard"):
+            feats.append("beard")
+        keep = (f" This is a fantasy {species}, not a human: keep {', '.join(feats)} exactly."
+                if species and species != "human" else " Keep the exact skin colour.")
+        # a stylised or bearded face can leave the landmarker unsure: try a few draws
+        for k in range(3):
+            png = lemon.edit_image(PORTRAIT + keep + (NO_GLASSES if glasses else ""), [tmp], size="1024x1024",
+                                   seed=seed + 101 * k)[0]
+            with open(out, "wb") as f:
+                f.write(png)
+            if landmarks(out):
+                return os.path.abspath(out)
     finally:
         os.remove(tmp)
-    with open(out, "wb") as f:
-        f.write(png)
-    return out if landmarks(out) else None
+    return None
 
 
 def read_picture(path, desc=None):
@@ -335,7 +353,7 @@ def make_spec(path, desc=None, face=None):
     portrait = None
     if face is not False:
         try:
-            portrait = face_portrait(path, face, glasses=bool(r.get("glasses")), species=r.get("species"))
+            portrait = face_portrait(path, face, glasses=bool(r.get("glasses")), species=r.get("species"), read=r)
         except Exception as e:   # Flux not running etc.: fit and paint from the concept itself
             print(f"face portrait failed ({e}); using the concept's face", file=sys.stderr)
     skin_rgb, iris_rgb, hair_rgb = sample_colours(portrait or path)
