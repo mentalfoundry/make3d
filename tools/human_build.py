@@ -887,7 +887,7 @@ def fit_outfit(path):
     dhair = np.linalg.norm(lab - hair_lab, axis=1)
     if crown.sum() > 20:
         dhair = np.minimum(dhair, np.linalg.norm(lab - np.median(lab[crown], 0), axis=1))
-    is_skin = (dskin < 16) & (dist < 0.03)
+    is_skin = (dskin < 16) & (dist < 0.08)   # (TRELLIS hands and arms can sit a few cm off the template's)
     head_b = rig.data.bones.get("Head")   # collars and necklines reach up the neck: the head starts at the jaw
     head_z = (rig.matrix_world @ head_b.head_local).z if head_b else neck_z + 0.08
     is_head = cen[:, 2] > head_z
@@ -905,10 +905,18 @@ def fit_outfit(path):
         nrm = p.normal
         if nrm.length < 0.5:
             continue
-        o_ = Vector(cen[p.index]) + nrm * 0.002
-        if tbvh.ray_cast(o_, nrm, 0.6)[0] is not None:
+        # hidden only if both ways along the normal hit the mesh: TRELLIS flips some patches'
+        # normals, and a flipped outer face sees the inside of the back through itself
+        # (and crumpled cloth's normals point anywhere: seen from the front, back or a side, it's outer)
+        c_ = Vector(cen[p.index])
+        # (rays start 2 cm out: a crumpled fold right next to a face isn't a layer over it)
+        if all(tbvh.ray_cast(c_ + d_ * 0.02, d_, 0.6)[0] is not None for d_ in
+               (nrm, -nrm, Vector((0, -1, 0)), Vector((0, 1, 0)), Vector((1, 0, 0)), Vector((-1, 0, 0)))):
             inner[p.index] = True
     keep = ~(is_skin | is_head | is_hair | inner)
+    if os.environ.get("HB_DEBUG"):
+        np.savez(os.path.join(OUT, "outfit-why.npz"), cen=cen, col=col, inner=inner, skin=is_skin,
+                 head=is_head, hair=is_hair, dist=dist)
     # on the arms, only the garment's own colour (a sleeve); strands lying along an arm aren't
     armw = np.zeros(len(cur))
     for g in body.vertex_groups:
@@ -956,9 +964,12 @@ def fit_outfit(path):
                     seen[k_] = True
                     stack.append(k_)
         # specks, and loose pieces up by the shoulders (hair strands TRELLIS left on them)
-        if len(comp) < 150 or (len(comp) < 0.05 * total and cen[comp, 2].mean() > pit_z):
+        if len(comp) < 150 or (len(comp) < 0.05 * total and cen[comp, 2].mean() > pit_z
+                                and (np.median(dhair[comp]) < 28 or np.median(dskin[comp]) < 20)):
             small += comp
     keep[small] = False
+    if os.environ.get("HB_DEBUG"):
+        np.save(os.path.join(OUT, "outfit-keep.npy"), keep)
     if keep.sum() < 300:
         bm.free()
         log(f"outfit skipped: only {int(keep.sum())} faces look like clothes")
@@ -1125,8 +1136,7 @@ def fit_outfit(path):
                             if f2.index not in seen_f:
                                 seen_f.add(f2.index)
                                 stack.append(f2)
-                zc = np.mean([g_.calc_center_median().z for g_ in comp])
-                if len(comp) < 150 or (len(comp) < 0.05 * nf and zc > pit_z - 0.1):
+                if len(comp) < 150:
                     drop += comp
             if drop:
                 bmesh.ops.delete(bm, geom=drop, context="FACES")
