@@ -191,7 +191,8 @@ make3d --image my-concept.png --name ana --body human --outfit generated --hair 
    is hair. Loose hair of chin length or more (straight, wavy or curly, no fringe) is grown:
    a few hundred ribbons of strands from the parting, over the shoulders to the front and back,
    with the portrait's parting, roots, lengths and highlights. Other cuts come from MakeHuman's
-   library, recoloured (`"hair_grown": false` in the spec uses it for all). Glasses are
+   library, recoloured (`"hair_grown": false` in the spec uses it for all). Where blonde hair
+   hides the outer end of a brow in the portrait, the painted brow is carried on to a tapered end. Glasses are
    an accessory: the portrait is drawn without them and 3D frames in the concept's shape and
    colour are built around the face, rigid on the head bone.
 5. **Clothes.** `--outfit library` (default): the nearest of MakeHuman's dozen outfits and six

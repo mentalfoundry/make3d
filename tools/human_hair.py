@@ -143,6 +143,14 @@ def scalp(V, eye, ear_y, top):
     return V[:, 2] > line
 
 
+def under_strands(V, eye, ear_y, top):
+    """scalp(), and in front down the curve in which the strands leave the parting: the scalp's
+    own layer reaches there, or skin shows between it and the first strands."""
+    h = top - eye[2]
+    low = eye[2] + h * np.interp(np.abs(V[:, 0]), [0, 0.008, 0.015, 0.023, 0.030, 0.038, 0.046], [0.585, 0.57, 0.545, 0.505, 0.475, 0.435, 0.39])
+    return scalp(V, eye, ear_y, top) | ((V[:, 2] > low) & (np.abs(V[:, 0]) < 0.046) & (V[:, 1] < ear_y - 0.03))
+
+
 def grow(V, polys, skin_polys, scalp_mask, normals, eye, ear_y, chin, top, axis, length="long", style="wavy",
          part=0.0, forward=True, seed=1):
     """Returns verts, faces, uvs (per vertex), normals, cap (vertex count of the scalp's own layer)."""
@@ -153,15 +161,18 @@ def grow(V, polys, skin_polys, scalp_mask, normals, eye, ear_y, chin, top, axis,
     down_f, down_b = LENGTHS.get(length, LENGTHS["long"])
     # the scalp: the skin's faces, those the hairline crosses cut fine and kept up to it (the head's
     # own faces are too coarse for an edge)
-    CP, CN, CQ = [], [], []
+    CP, CN, CQ, rooted = [], [], [], []
+    wide = under_strands(V, eye, ear_y, top)
     for q in skin_polys:
-        if len(q) != 4 or not scalp_mask[list(q)].any():
+        q_ = list(q)
+        if len(q) != 4 or not (scalp_mask[q_].any() or wide[q_].any() and V[q_, 2].min() > eye[2]):
             continue
-        n = 1 if scalp_mask[list(q)].all() else 8
+        n = 1 if scalp_mask[q_].all() else 12
         u, v = [g.ravel()[:, None] for g in np.meshgrid(np.linspace(0, 1, n + 1), np.linspace(0, 1, n + 1), indexing="ij")]
         mix = lambda X: (X[q[0]] * (1 - u) + X[q[1]] * u) * (1 - v) + (X[q[3]] * (1 - u) + X[q[2]] * u) * v
         P, N, o = mix(V), mix(normals), len(CP)
-        ok = np.ones(len(P), bool) if n == 1 else scalp(P, eye, ear_y, top)
+        ok = np.ones(len(P), bool) if n == 1 else under_strands(P, eye, ear_y, top)
+        grows = ok if n == 1 else scalp(P, eye, ear_y, top)
         CP += list(P)
         CN += list(N / np.maximum(np.linalg.norm(N, axis=1), 1e-6)[:, None])
         for a in range(n):
@@ -169,8 +180,9 @@ def grow(V, polys, skin_polys, scalp_mask, normals, eye, ear_y, chin, top, axis,
                 c = [a * (n + 1) + b, (a + 1) * (n + 1) + b, (a + 1) * (n + 1) + b + 1, a * (n + 1) + b + 1]
                 if ok[c].all():
                     CQ.append([o + k for k in c])
+                    rooted.append(grows[c].all())
     CP, CN = np.array(CP), np.array(CN)
-    F = np.array([t for q in CQ for t in ((q[0], q[1], q[2]), (q[0], q[2], q[3]))])
+    F = np.array([t for q, r in zip(CQ, rooted) if r for t in ((q[0], q[1], q[2]), (q[0], q[2], q[3]))])
     A = np.linalg.norm(np.cross(CP[F[:, 1]] - CP[F[:, 0]], CP[F[:, 2]] - CP[F[:, 0]]), axis=1)
     sc = CP[np.unique(F)]
     half = np.percentile(np.abs(sc[:, 0]), 98)

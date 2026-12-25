@@ -2381,6 +2381,7 @@ def hang_hair(hair):
     low = V[:, 2].min()
     grown = bool(hair.get("m3d_hair"))
     gap = 0.022 if grown and low > neck - 0.2 else 0.01
+    front_gap = 0.025 if grown else gap       # (an arm that comes forward pushes the sleeve and the chest out)
     if low > neck - (0.03 if grown else 0.12):
         return
     axis = [np.array((W @ rig.data.bones[b].head_local)[:]) for b in ("Hips", "Spine", "Spine1", "Spine2", "Neck")]
@@ -2444,7 +2445,7 @@ def hang_hair(hair):
                     continue
                 hit = bvh.ray_cast(Vector((left + (x_ + b_) * DX, s_ * 1.0, zc)), Vector((0, -s_, 0)), 1.0 + 0.02)
                 if hit[0] is not None:
-                    need[z_, x_] = max(need[z_, x_], s_ * hit[0].y + gap - inner[z_, x_])
+                    need[z_, x_] = max(need[z_, x_], s_ * hit[0].y + (front_gap if s_ < 0 else gap) - inner[z_, x_])
         need = np.clip(need, 0, 0.12)
         for _ in range(2):
             need = np.maximum.reduce([need, shift(need, 0, 1), shift(need, 0, -1), shift(need, 1, 0), shift(need, -1, 0)])

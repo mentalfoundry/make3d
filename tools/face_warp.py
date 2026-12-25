@@ -94,6 +94,96 @@ def composite(cv2, np, out, alpha, inner, base, face_w, skin=None):
     return rgba, {"skin_ratio": [round(float(v), 4) for v in ratio[::-1]]}
 
 
+def mend_brows(cv2, np, out, pd):
+    """Blonde hair that hangs over the outer end of a brow in the portrait: (hair, tail), two
+    pictures the size of out. hair (0-1) is where it lies on and around the brow, not to be
+    painted; tail is what to multiply the skin by there: the brow carried on to a tapered end
+    with its own hairs. None when both brows are clear. (Dark hair looks like the brow itself:
+    it isn't told apart, and leaves no light streaks.)"""
+    H, W = out.shape[:2]
+    NU, NV, U1 = 1200, 480, 1.5                       # a brow unrolled: u 0 inner end - 1 outer end,
+    us, vs = np.linspace(0, U1, NU), np.linspace(-1.5, 2.5, NV)      # v 0 upper edge - 1 lower edge
+    lab = cv2.cvtColor(np.clip(out, 0, 255).astype(np.uint8), cv2.COLOR_BGR2LAB).astype(np.float32) - (0, 128, 128)
+    hair, tail, found = np.zeros((H, W), np.float32), np.ones((H, W), np.float32), False
+    row = lambda v: int((v + 1.5) / 4 * NV)
+    col = lambda u: int(u / U1 * NU)
+    for up, lo in (([107, 66, 105, 63, 70], [55, 65, 52, 53, 46]), ([336, 296, 334, 293, 300], [285, 295, 282, 283, 276])):
+        def edge(ids):
+            A, k = pd[ids], us * 4
+            return np.stack([np.where(k <= 4, np.interp(k, range(5), A[:, c]), A[4, c] + (A[4, c] - A[3, c]) * (k - 4)) for c in (0, 1)], 1)
+        a, b = edge(up), edge(lo)
+        XY = (a[None] * (1 - vs)[:, None, None] + b[None] * vs[:, None, None]).astype(np.float32)
+        S = cv2.GaussianBlur(cv2.remap(lab.astype(np.float32), XY[..., 0], XY[..., 1], cv2.INTER_LINEAR), (0, 0), 5)
+        skin = np.median(np.concatenate([S[row(-0.9):row(-0.4), col(0.3):col(0.55)].reshape(-1, 3),
+                                         S[row(1.3):row(1.8), col(0.4):col(0.65)].reshape(-1, 3)]), 0)
+        if skin[0] < 2 * np.median(S[row(0.2):row(0.8), col(0.3):col(0.6), 0]):
+            continue                                    # (a bushy brow, over the skin too: no telling)
+        blonde = (S[..., 2] - S[..., 1] > skin[2] - skin[1] + 5.5) & (S[..., 0] > 0.3 * skin[0])
+        # the brow itself: where the hair has crossed its middle
+        core = np.convolve(blonde[row(0.1):row(0.9)].mean(0) > 0.5, np.ones(col(0.1)), "valid") > 0.8 * col(0.1)
+        core[:col(0.5)] = False
+        if not core.any() or core.argmax() > col(1.0):
+            continue
+        cut = us[core.argmax()] - 0.03
+        # the hair: in each row, from where it starts outwards
+        start = np.full(NV, U1)
+        for j in range(NV):
+            run = np.convolve(blonde[j], np.ones(col(0.06)), "valid") > 0.8 * col(0.06)
+            run[:col(0.4)] = False
+            if run.any():
+                start[j] = us[run.argmax()]
+        k = row(-1.3)                                   # (a row that misses it takes its neighbours')
+        start = np.array([np.median(start[max(0, j - k):j + k + 1]) for j in range(NV)])
+        inner = (vs > -0.2) & (vs < 1.2)
+        start[inner] = np.minimum(start[inner], cut + 0.02)
+        start -= 0.03 + 0.09 * np.clip((vs - 0.9) / 0.4, 0, 1)          # (and its shadow, widest below the brow)
+        start = np.convolve(np.pad(start, 20, 'edge'), np.ones(41) / 41, 'valid')
+        M = np.clip((us[None] - start[:, None] + 0.12) / 0.12, 0, 1).astype(np.float32)
+        M = M * M * (3 - 2 * M)
+        # the brow's own darkness, against the skin around it
+        grey = cv2.remap(out.mean(2).astype(np.float32), XY[..., 0], XY[..., 1], cv2.INTER_LINEAR)
+        dark = np.clip(grey / max(np.median(grey[row(1.3):row(1.8), col(0.4):col(0.65)]), 1), 0.05, 1)
+        rows = slice(row(-0.5), row(1.4))
+        ink = np.clip(0.8 - cv2.GaussianBlur(dark, (0, 0), 3)[rows], 0, 1) * (1 - M[rows]) + 1e-4
+        L = min(0.42, cut - 0.25)
+        near = (us > cut - L - 0.1) & (us < cut - 0.1)
+        v_ = vs[rows][:, None]
+        cen = (ink * v_).sum(0) / ink.sum(0)
+        wid = np.sqrt((ink * (v_ - cen) ** 2).sum(0) / ink.sum(0))
+        cen_, wid_ = np.polyfit(us[near], cen[near], 1), np.polyfit(us[near], wid[near], 1)
+        # beyond c1 (just before the cut) the brow goes on from its last stretch, thinner and lighter;
+        # up to c1 this is the brow as it is, so the two run into each other
+        c1, end = cut - 0.12, max(1.1, cut + 0.25)
+        t = np.clip((us - c1) / (end - c1), 0, 1)
+        width = lambda u: np.clip(np.polyval(wid_, u), 0.12, 0.6)
+        on = np.maximum(us - c1, 0)
+        c_ = np.polyval(cen_, np.minimum(us, c1)) + np.clip(cen_[0], -0.6, 0.6) * on * (1 - 0.5 * t)
+        w_ = width(np.minimum(us, c1)) * (1 - 0.7 * t)
+        q = (vs[:, None] - c_) / w_                     # in widths from the middle
+
+        def taken(frm):
+            return cv2.remap(dark.astype(np.float32), np.broadcast_to(frm / U1 * (NU - 1), q.shape).astype(np.float32),
+                             ((np.polyval(cen_, frm) + q * width(frm) + 1.5) / 4 * (NV - 1)).astype(np.float32),
+                             cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        turned = np.where(us < c1, us, c1 - np.minimum(on, L))           # (runs on from c1 without a step)
+        moved = np.where(us < c1, us, c1 - L + on % L)                   # (its hairs lean the right way)
+        k = np.clip(on / 0.12, 0, 1)
+        D = taken(turned) * (1 - k) + taken(moved) * k
+        fade = np.clip((2.8 - np.abs(q)) / 1.0, 0, 1) * np.clip((1 - t) / 0.7, 0, 1) * M
+        T = 1 - (1 - D) * fade
+        # back onto the face
+        ix = np.round(XY).astype(int).reshape(-1, 2)
+        ok = (ix >= 0).all(1) & (ix[:, 0] < W) & (ix[:, 1] < H)
+        at = ix[ok, 1] * W + ix[ok, 0]
+        n = np.bincount(at, minlength=H * W).reshape(H, W)
+        side = np.clip(np.minimum(vs + 1.5, 2.5 - vs) / 0.3, 0, 1)[:, None] * np.clip((U1 - us) / 0.15, 0, 1)
+        for img, val in ((hair, M * side), (tail, T)):
+            s = np.bincount(at, val.reshape(-1)[ok], minlength=H * W).reshape(H, W)
+            img[n > 0] = (s[n > 0] / n[n > 0])
+        found = True
+    return (hair, tail) if found else None
+
+
 def main():
     import cv2
     import numpy as np
@@ -196,6 +286,9 @@ def main():
     if a.strict:   # a wide, soft edge: no line where the painting stops
         alike = cv2.GaussianBlur(alike, (0, 0), face_w * 0.025)
     alpha *= np.maximum(inner, alike)
+    mend = mend_brows(cv2, np, out, pd) if a.strict and a.base else None
+    if mend:
+        alpha *= 1 - mend[0]
     extra = {}
     if a.base:
         if a.no_lower:   # fade out from the nostrils down
@@ -204,6 +297,9 @@ def main():
             alpha *= np.clip(1 - (yy - yb) / (0.06 * face_w), 0, 1)
         skin = [float(v) for v in a.skin.split(",")][::-1] if a.skin else None   # -> BGR
         rgba, extra = composite(cv2, np, out, alpha, inner, cv2.imread(a.base, cv2.IMREAD_COLOR), face_w, skin)
+        if mend:
+            rgba[..., :3] = np.clip(rgba[..., :3] * mend[1][..., None], 0, 255).astype(np.uint8)
+            extra["brows_mended"] = True
     else:
         rgba = np.dstack([np.clip(out, 0, 255).astype(np.uint8), (alpha * 255).astype(np.uint8)])
     cv2.imwrite(a.out, rgba)
