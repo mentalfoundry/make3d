@@ -38,6 +38,8 @@ OUT = os.path.abspath(a.outdir)
 NAME = a.name or os.path.basename(OUT.rstrip("/"))
 SPEC = json.load(open(a.spec))
 TOOLS = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, TOOLS)
+import human_hair
 VENV_PY = os.path.join(os.path.dirname(TOOLS), "venv", "bin", "python")
 os.makedirs(OUT, exist_ok=True)
 T0 = time.time()
@@ -89,6 +91,12 @@ info = HumanService._create_default_human_info_dict()
 info["name"] = NAME
 info["phenotype"].update({k: v for k, v in SPEC["phenotype"].items() if k != "race"})
 info["phenotype"]["race"] = SPEC["phenotype"]["race"]
+# loose hair of chin length or more is grown (human_hair.py); other cuts, and fringes, are MakeHuman's
+HAIR_READ = (SPEC.get("read") or {}).get("hair") or {}
+GROW_HAIR = bool(SPEC.get("hair") in ("long01", "bob01") and not SPEC.get("hair_from_outfit")
+                 and SPEC.get("hair_grown", True) and not HAIR_READ.get("fringe")
+                 and HAIR_READ.get("length") in ("chin", "shoulder", "long")
+                 and HAIR_READ.get("style") in ("straight", "wavy", "curly"))
 info.update(
     rig="mixamo",
     eyes="high-poly/high-poly.mhclo",
@@ -96,7 +104,7 @@ info.update(
     eyelashes=asset("eyelashes", SPEC.get("eyelashes")),
     teeth="teeth_base/teeth_base.mhclo",
     tongue="tongue01/tongue01.mhclo",
-    hair="" if SPEC.get("hair_from_outfit") else asset("hair", SPEC.get("hair")),   # (or TRELLIS's: fit_outfit)
+    hair="" if SPEC.get("hair_from_outfit") or GROW_HAIR else asset("hair", SPEC.get("hair")),   # (or TRELLIS's: fit_outfit)
     clothes=[asset("clothes", c) for c in SPEC.get("clothes", [])],
     skin_mhmat=asset("skins", SPEC.get("skin"), ".mhmat"),
     skin_material_type="MAKESKIN",
@@ -2371,7 +2379,9 @@ def hang_hair(hair):
     V = world_verts(hair)
     neck = bone_z("Neck")
     low = V[:, 2].min()
-    if low > neck - 0.12:
+    grown = bool(hair.get("m3d_hair"))
+    gap = 0.022 if grown and low > neck - 0.2 else 0.01
+    if low > neck - (0.03 if grown else 0.12):
         return
     axis = [np.array((W @ rig.data.bones[b].head_local)[:]) for b in ("Hips", "Spine", "Spine1", "Spine2", "Neck")]
     az = [a[2] for a in axis]
@@ -2434,7 +2444,7 @@ def hang_hair(hair):
                     continue
                 hit = bvh.ray_cast(Vector((left + (x_ + b_) * DX, s_ * 1.0, zc)), Vector((0, -s_, 0)), 1.0 + 0.02)
                 if hit[0] is not None:
-                    need[z_, x_] = max(need[z_, x_], s_ * hit[0].y + 0.01 - inner[z_, x_])
+                    need[z_, x_] = max(need[z_, x_], s_ * hit[0].y + gap - inner[z_, x_])
         need = np.clip(need, 0, 0.12)
         for _ in range(2):
             need = np.maximum.reduce([need, shift(need, 0, 1), shift(need, 0, -1), shift(need, 1, 0), shift(need, -1, 0)])
@@ -2475,17 +2485,22 @@ def hang_hair(hair):
     lerp = lambda R: R[i0] * (1 - (f_ - i0))[:, None] + R[i0 + 1] * (f_ - i0)[:, None]
     T = lerp(prof[-1]) * front[:, None] + lerp(prof[1]) * (1 - front)[:, None]
     # the chains: left, middle and right, down the middle of the hair there
-    hung = V[:, 2] < neck
+    hung = (V[:, 2] < neck) & ((front < 0.5) | (not grown))
+    if low > neck - 0.12 or hung.sum() < 40:      # too short to swing
+        links = 0
+    else:
+        links = HAIR_LINKS
     x0 = [np.percentile(V[hung, 0], q) for q in (15, 50, 85)]
     tops = np.linspace(neck - 0.04, low + 0.01, HAIR_LINKS + 1)
+    H = V[hung]
 
     def spot(x, z):
-        n_ = np.argsort(np.hypot(V[:, 0] - x, (V[:, 2] - z) * 1.5))[:40]
-        return Vector((x, float(np.median(V[n_, 1])), z))
+        n_ = np.argsort(np.hypot(H[:, 0] - x, (H[:, 2] - z) * 1.5))[:40]
+        return Vector((x, float(np.median(H[n_, 1])), z))
     select_only(rig, active=rig)
     bpy.ops.object.mode_set(mode="EDIT")
     eb, inv = rig.data.edit_bones, W.inverted()
-    for i, x in enumerate(x0):
+    for i, x in enumerate(x0 if links else []):
         parent = eb["Spine2"]
         for j in range(HAIR_LINKS):
             b = eb.new(f"Hair{i}_{j}")
@@ -2497,19 +2512,21 @@ def hang_hair(hair):
         end.tail = parent.tail + (parent.tail - parent.head).normalized() * 0.03
         end.parent, end.use_connect, end.use_deform = parent, True, False
     bpy.ops.object.mode_set(mode="OBJECT")
-    SWING = 0.3
+    SWING = 0.3 if links else 0.0
     group = lambda n_: hair.vertex_groups.get(n_) or hair.vertex_groups.new(name=n_)
     here = {g.index for g in hair.vertex_groups if g.name in rig.data.bones}
-    for vi in np.where(V[:, 2] < neck + 0.04)[0]:
+    z1 = neck + (0.05 if grown else 0.04)
+    span = 0.22 if grown and links else 0.12 if not grown else min(0.12, 0.55 * (z1 - low))     # (short: the tips go with the clothes)
+    for vi in np.where(V[:, 2] < z1)[0]:
         vi = int(vi)
-        k = float(np.clip((neck + 0.04 - V[vi, 2]) / 0.12, 0, 1))      # from the head's to the clothes'
+        k = float(np.clip((z1 - V[vi, 2]) / span, 0, 1))      # from the head's to the clothes'
         k = k * k * (3 - 2 * k)
         own = [(g.group, g.weight) for g in hair.data.vertices[vi].groups if g.group in here]
         tot = sum(x_ for _, x_ in own) or 1.0
         for gi, x_ in own:
             hair.vertex_groups[gi].add([vi], float(x_ / tot * (1 - k)), "REPLACE")
         t = float(np.clip((tops[0] - V[vi, 2]) / (tops[0] - tops[-1]), 0, 1))
-        sw = SWING * t * k
+        sw = SWING * t * k * (1 - float(front[vi]) if grown else 1)     # (the chains hang behind)
         for c_, b_ in enumerate(trunk):
             if T[vi, c_] > 1e-3:
                 group(bones_[b_]).add([vi], float(T[vi, c_] * (k - sw)), "ADD")
@@ -2520,7 +2537,82 @@ def hang_hair(hair):
             for c_, cw in ((c1 - 1, 1 - fx), (c1, fx)):
                 if cw > 0:
                     group(f"Hair{c_}_{j}").add([vi], sw * cw, "ADD")
-    log(f"long hair: laid over the clothes (out by up to {push.max() * 100:.1f} cm), 3 chains of {HAIR_LINKS} bones down to {low:.2f} m")
+    log(f"long hair: laid over the clothes (out by up to {push.max() * 100:.1f} cm), "
+        + (f"3 chains of {HAIR_LINKS} bones " if links else "") + f"down to {low:.2f} m")
+
+
+def grow_hair():
+    """The hair of human_hair.py on this head: parted where the portrait's is, in its colours,
+    over the body and the clothes."""
+    teeth, hb = part("Teeth"), rig.data.bones.get("Head")
+    if not teeth or not eyes_obj or not hb:
+        log("hair skipped: no teeth, eyes or head bone to place it by")
+        return None
+    W = rig.matrix_world
+    cur = world_verts(body)
+    skin = np.zeros(len(cur), bool)
+    skin[body_only_vertices()] = True
+    N = np.zeros(len(cur) * 3)
+    body.data.vertices.foreach_get("normal", N)
+    N = N.reshape(-1, 3)
+    eye = world_verts(eyes_obj).mean(0)
+    chin = world_verts(teeth)[:, 2].mean() - 0.045
+    head = skin & (cur[:, 2] > (W @ hb.head_local).z) & (np.abs(cur[:, 0]) < 0.13)
+    top = cur[head, 2].max()
+    ears = np.where(head & (np.abs(cur[:, 2] - eye[2] + 0.02) < 0.04))[0]
+    ear_y = cur[ears[np.argsort(-np.abs(cur[ears, 0]))[:20]], 1].mean()
+    # the portrait: colours, and where the parting is (where the forehead reaches highest)
+    img = lm = None
+    part_x = 0.0
+    if concept and os.path.exists(concept):
+        found = landmarks(concept).get(concept)
+        if found:
+            img = pixels(bpy.data.images.load(concept, check_existing=True))[::-1, :, :3].astype(float)
+            lm = np.array(found[:468]) * (img.shape[1], img.shape[0])
+            part_x = human_hair.parting(img, lm) * np.ptp(cur[head & (np.abs(cur[:, 2] - eye[2]) < 0.02), 0]) * 0.9
+    cols = human_hair.colours(img, lm, hexrgb(SPEC.get("hair_color"), (0.25, 0.17, 0.11)))
+    skin_polys = [list(p.vertices) for p in body.data.polygons if all(skin[i] for i in p.vertices)]
+    P, polys = [cur], list(skin_polys)
+    for o in parts:
+        if o.get("m3d_outfit") or ObjectService.get_object_type(o) == "Clothes":
+            base = sum(len(q) for q in P)
+            P.append(world_verts(o))
+            polys += [[base + i for i in p.vertices] for p in o.data.polygons]
+    A = np.vstack(P)
+    mask = np.zeros(len(A), bool)
+    mask[:len(cur)] = human_hair.scalp(cur, eye, ear_y, top) & head
+    ax = np.array([(W @ rig.data.bones[b].head_local)[:] for b in ("Hips", "Spine", "Spine1", "Spine2", "Neck", "Head") if b in rig.data.bones])
+    axis = lambda z: (np.interp(z, ax[:, 2], ax[:, 0]), np.interp(z, ax[:, 2], ax[:, 1]))
+    V, faces, uv, nn, cap = human_hair.grow(
+        A, polys, skin_polys, mask, np.vstack([N, np.zeros((len(A) - len(N), 3))]), eye, ear_y, chin, top, axis,
+        HAIR_READ["length"], HAIR_READ["style"], part=part_x)
+    me = bpy.data.meshes.new("hair")          # (checkavatar.kind_of knows it by this name)
+    me.from_pydata([tuple(v) for v in V], [], faces)
+    me.update()
+    vi = np.zeros(len(me.loops), int)
+    me.loops.foreach_get("vertex_index", vi)
+    me.uv_layers.new(name="UVMap").data.foreach_set("uv", uv[vi].astype(np.float32).ravel())
+    for p in me.polygons:
+        p.use_smooth = True
+        p.material_index = int(p.index >= cap)
+    me.normals_split_custom_set_from_vertices([tuple(v) for v in nn])
+    for k, px in enumerate((human_hair.texture(cols), human_hair.scalp_texture(cols))):
+        mat = bpy.data.materials.new(f"{NAME}-hair{k}")
+        mat.use_nodes = True
+        plain_material(mat, new_image(f"{NAME}-hair{k}", px), None, rough=0.6 if k == 0 else 0.9,
+                       alpha="clip" if k == 0 else None, spec=0.3 if k == 0 else 0.1)
+        me.materials.append(mat)
+    obj = bpy.data.objects.new("hair", me)
+    scene.collection.objects.link(obj)
+    obj["m3d_glasses"] = True     # (its own materials)
+    obj["m3d_hair"] = True
+    obj.vertex_groups.new(name="Head").add(list(range(len(V))), 1.0, "REPLACE")
+    obj.modifiers.new("Armature", "ARMATURE").object = rig
+    obj.parent = rig
+    obj.matrix_parent_inverse = rig.matrix_world.inverted()
+    log(f"hair: grown, {HAIR_READ['length']}, {HAIR_READ['style']}, parted {part_x * 100:+.1f} cm from the middle, "
+        f"{len(faces):,} faces; colours " + ", ".join("#" + "".join(f"{int(v * 255):02x}" for v in c) for c in cols))
+    return obj
 
 
 def make_tusks():
@@ -2789,6 +2881,11 @@ if SPEC.get("beard") and (SPEC["beard"] or {}).get("length") != "stubble":
     bd = make_beard(SPEC["beard"])
     if bd:
         parts.append(bd)
+
+grown_hair = grow_hair() if GROW_HAIR else None
+if grown_hair:
+    parts.append(grown_hair)
+    hang_hair(grown_hair)
 
 if SPEC.get("tusks"):
     tk = make_tusks()

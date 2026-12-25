@@ -187,8 +187,11 @@ make3d --image my-concept.png --name ana --body human --outfit generated --hair 
 3. **The face.** The front of the face gets its own 2048px texture painted from the portrait
    (warped landmark by landmark, its colour eased into the body's skin at the edges); the rest
    of the skin takes the portrait's tone.
-4. **Everything separate.** Eyes, teeth, tongue and eyelashes are their own meshes; hair
-   comes from MakeHuman's library (about ten haircuts), fitted and recoloured. Glasses are
+4. **Everything separate.** Eyes, teeth, tongue and eyelashes are their own meshes; so
+   is hair. Loose hair of chin length or more (straight, wavy or curly, no fringe) is grown:
+   a few hundred ribbons of strands from the parting, over the shoulders to the front and back,
+   with the portrait's parting, roots, lengths and highlights. Other cuts come from MakeHuman's
+   library, recoloured (`"hair_grown": false` in the spec uses it for all). Glasses are
    an accessory: the portrait is drawn without them and 3D frames in the concept's shape and
    colour are built around the face, rigid on the head bone.
 5. **Clothes.** `--outfit library` (default): the nearest of MakeHuman's dozen outfits and six
@@ -219,7 +222,7 @@ make3d --image my-concept.png --name ana --body human --outfit generated --hair 
 About 2 minutes from a picture (TRELLIS characters take 10-20). `makevrm` turns them into
 voice avatars with real mouth shapes and eyes that follow a gaze; in character packs set
 `model.body: human`, and looks keep the same body and face in other library clothes.
-Limits for now: humanoids only (no tails, wings or animal legs); library hair is the nearest of ten cuts; generated outfits keep
+Limits for now: humanoids only (no tails, wings or animal legs); short hair, fringes, braids and ponytails are the nearest of ten library cuts; generated outfits keep
 TRELLIS's creases.
 
 ### Styles: `--style`
@@ -1192,6 +1195,7 @@ If the service should keep running while you're logged out, run
 | `vrm_export.py` | Blender | T-pose rest, feet on the floor, face expressions, VRM 1.0 humanoid, check render |
 | `human_spec.py` | venv | `--body human`: concept → `human-spec.json` (vision model, measured colours, face portrait) |
 | `human_build.py` | Blender + MPFB | `--body human`: spec → template human (body, face fit and paint, hair, clothes, face shapes, T-pose) |
+| `human_hair.py` | Blender | Grown hair for `human_build.py`: strands, waves, colours and parting from the portrait |
 | `human_vrm.py` | Blender | Template human → VRM (ARKit/viseme expressions, lookAt) |
 | `vrmpack.py` | any Python | Shared VRM pieces: bone map, meta, GLB packing |
 | `facepaint.py` | Blender | Paints the concept's face onto a TRELLIS model's texture (the `facepaint` command) |

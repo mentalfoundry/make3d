@@ -51,8 +51,10 @@ EX = {
     "ee": {"viseme_E": 1.0}, "oh": {"viseme_O": 1.0},
     "blink": {"eyeBlinkLeft": 1.0, "eyeBlinkRight": 1.0},
     "blinkLeft": {"eyeBlinkLeft": 1.0}, "blinkRight": {"eyeBlinkRight": 1.0},
-    "happy": {"mouthSmileLeft": 1.0, "mouthSmileRight": 1.0, "cheekSquintLeft": 0.6,
-              "cheekSquintRight": 0.6, "eyeSquintLeft": 0.35, "eyeSquintRight": 0.35},
+    # (a smile is in the cheeks and eyes as much as the mouth, which looks stretched when it does it alone)
+    "happy": {"mouthSmileLeft": 0.55, "mouthSmileRight": 0.55, "mouthDimpleLeft": 0.2, "mouthDimpleRight": 0.2,
+              "cheekSquintLeft": 0.7, "cheekSquintRight": 0.7, "eyeSquintLeft": 0.5, "eyeSquintRight": 0.5,
+              "eyeBlinkLeft": 0.08, "eyeBlinkRight": 0.08},
     "angry": {"browDownLeft": 1.0, "browDownRight": 1.0, "mouthFrownLeft": 0.6, "mouthFrownRight": 0.6,
               "noseSneerLeft": 0.4, "noseSneerRight": 0.4, "eyeSquintLeft": 0.3, "eyeSquintRight": 0.3,
               "mouthPressLeft": 0.4, "mouthPressRight": 0.4},

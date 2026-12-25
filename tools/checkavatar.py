@@ -118,7 +118,7 @@ def kind_of(mesh):
         return "skin"
     if re.match(r"(eyelashes|eyebrow|high-poly|low-poly|teeth|tongue|glasses|tusk)", n):
         return "face"
-    if "beard" in n or re.match(r"(long|short|bob|afro|braid|ponytail)\d*$", n):
+    if "beard" in n or re.match(r"(hair|long|short|bob|afro|braid|ponytail)\d*$", n):
         return "hair"
     return "cloth"
 
