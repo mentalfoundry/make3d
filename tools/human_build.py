@@ -880,6 +880,22 @@ def fit_outfit(path):
                 log(f"outfit: head matched by the eyes (scale {k_:.2f})")
         except (KeyError, ValueError, IndexError) as e:
             log(f"outfit: head kept on its bone ({e})")
+    # Feet: from ankle to ankle, turned the way the template's point but never tilted (TRELLIS's
+    # foot bones slope by the heel, and tilted a boot off its sole), with the sole on the floor.
+    tz_, hz_ = V[:, 2].min(), world_verts(body)[:, 2].min()
+    for side in ("Left", "Right"):
+        if side + "Foot" not in Mb or side + "UpLeg" not in Mb:
+            continue
+        f1, f2 = t_rig.data.bones[side + "Foot"], rig.data.bones[side + "Foot"]
+        d1 = t_rig.matrix_world @ f1.tail_local - t_rig.matrix_world @ f1.head_local
+        d2 = rig.matrix_world @ f2.tail_local - rig.matrix_world @ f2.head_local
+        yaw = math.atan2(d2.y, d2.x) - math.atan2(d1.y, d1.x)
+        h1, h2 = Mb[side + "Foot"][1:]
+        k = (Mb[side + "UpLeg"][2][2] - hz_) / max(Mb[side + "UpLeg"][1][2] - tz_, 1e-3)   # by leg length
+        A = np.diag((k, k, (h2[2] - hz_ - 0.003) / max(h1[2] - tz_, 1e-3))) @ np.array(Matrix.Rotation(yaw, 3, "Z"))
+        Mb[side + "Foot"] = (A, h1, h2)
+        if side + "ToeBase" in Mb:
+            Mb[side + "ToeBase"] = (A, h1, h2)
     acc, wsum = np.zeros_like(V), np.zeros(len(V))
     gname = {g.index: g.name for g in t_mesh.vertex_groups}
     for v in me.vertices:
@@ -897,6 +913,80 @@ def fit_outfit(path):
         acc[none] = (V[none] - h1) @ A.T + h2
         wsum[none] = 1
     V2 = acc / wsum[:, None]
+    # --- 1b. on TRELLIS's own undistorted mesh: which faces can be seen from outside, and is
+    # there a skirt. (After the mapping, layers a few mm apart cross and neither can be told.)
+    raw_bvh = BVHTree.FromPolygons([Vector(c) for c in V], [p.vertices[:] for p in me.polygons])
+    raw_h = max(V[:, 2].max() - V[:, 2].min(), 1e-6)
+    sky = [Vector((math.cos(a_) * math.cos(e_), math.sin(a_) * math.cos(e_), math.sin(e_)))
+           for e_ in (0.0, 0.45, -0.2) for a_ in np.linspace(0, 2 * math.pi, 12, endpoint=False) + e_]
+    seen_out = np.zeros(len(me.polygons), bool)
+    seen_level = np.zeros(len(me.polygons), bool)     # ...without looking up from below
+    for p in me.polygons:
+        c_, n_ = p.center, p.normal
+        c_, n_ = t_mesh.matrix_world @ c_, (t_mesh.matrix_world.to_3x3() @ n_).normalized()
+        free = 0
+        for d_ in sky:   # (from whichever side of the face the ray leaves: some patches are flipped)
+            o_ = c_ + n_ * (0.0008 * raw_h if d_.dot(n_) > 0 else -0.0008 * raw_h)
+            if raw_bvh.ray_cast(o_, d_, 2 * raw_h)[0] is None:
+                free += 1
+                seen_level[p.index] |= d_.z >= 0
+                if free == 2:
+                    seen_out[p.index] = True
+                    break
+    skirt = None
+    is_skirt = np.zeros(len(V), bool)
+
+    def add_soles(z):   # shoe soles are seen from below (a skirt's lining would be too: only at the feet)
+        for p in me.polygons:
+            c_ = t_mesh.matrix_world @ p.center
+            if not seen_out[p.index] and c_.z < z:
+                n_ = (t_mesh.matrix_world.to_3x3() @ p.normal).normalized()
+                o_ = c_ + n_ * (-0.0008 if n_.z > 0 else 0.0008) * raw_h
+                seen_out[p.index] = raw_bvh.ray_cast(o_, Vector((0, 0, -1)), raw_h)[0] is None
+    ankle = {}
+    tb_, hb_ = t_rig.data.bones, rig.data.bones
+    TW, HW = t_rig.matrix_world, rig.matrix_world
+    if all(n in tb_ and n in hb_ for n in ("LeftUpLeg", "RightUpLeg", "LeftLeg", "RightLeg", "LeftFoot", "RightFoot")):
+        jt = {n: TW @ tb_[n].head_local for n in ("LeftUpLeg", "RightUpLeg", "LeftLeg", "RightLeg", "LeftFoot", "RightFoot")}
+        jh = {n: HW @ hb_[n].head_local for n in jt}
+        body_z0 = world_verts(body)[:, 2].min()
+        ankle = {"Left": jh["LeftFoot"].z, "Right": jh["RightFoot"].z}
+        tcx, tcy, tz0 = ((jt["LeftUpLeg"][k] + jt["RightUpLeg"][k]) / 2 for k in range(3))
+        hcx, hcy, hz0 = ((jh["LeftUpLeg"][k] + jh["RightUpLeg"][k]) / 2 for k in range(3))
+        tk = (jt["LeftLeg"].z + jt["RightLeg"].z) / 2
+        tfl = V[:, 2].min()
+
+        def closed(z):   # cloth in front of the gap between the legs, and behind it
+            return all(raw_bvh.ray_cast(Vector((tcx + dx * raw_h, tcy - s_ * raw_h, z)), Vector((0, s_, 0)), raw_h)[0]
+                       is not None for dx in (-0.006, 0, 0.006) for s_ in (1, -1))
+        if np.mean([closed(tk + dz * raw_h) for dz in (-0.02, -0.01, 0, 0.01, 0.02)]) > 0.7:
+            zhem = tk
+            while zhem > tfl + 0.012 * raw_h and closed(zhem - 0.005 * raw_h):
+                zhem -= 0.005 * raw_h
+            to_floor = zhem - tfl < 0.05 * raw_h
+            zcut = -1e9 if to_floor else zhem - 0.035 * raw_h
+            legw = np.zeros(len(V))     # only what TRELLIS hung on the hips and legs (not hands)
+            LEGB = {"Hips"} | {a_ + b_ for a_ in ("Left", "Right") for b_ in ("UpLeg", "Leg", "Foot", "ToeBase")}
+            for v in me.vertices:
+                legw[v.index] = sum(g.weight for g in v.groups if gname.get(g.group) in LEGB)
+            legw /= np.maximum(wsum, 1e-6)
+            # The skirt moves as one piece from the hips, to the template's height and hip width:
+            # TRELLIS's leg weights on it are patchy and crossed, and would fold it up.
+            kz = (hz0 - body_z0) / max(tz0 - tfl, 1e-3)
+            kx = min(1.5, max(0.7, abs(jh["LeftUpLeg"].x - jh["RightUpLeg"].x) /
+                              max(abs(jt["LeftUpLeg"].x - jt["RightUpLeg"].x), 1e-3)))
+            Vs = np.stack(((V[:, 0] - tcx) * kx + hcx, (V[:, 1] - tcy) * kx + hcy, (V[:, 2] - tz0) * kz + hz0), 1)
+            r_ = np.clip((tz0 - V[:, 2]) * kz / 0.2, 0, 1)
+            r_ = r_ * r_ * (3 - 2 * r_) * np.clip((legw - 0.4) / 0.3, 0, 1) * (V[:, 2] > zcut)
+            V2 = V2 * (1 - r_[:, None]) + Vs * r_[:, None]
+            is_skirt = (r_ > 0) & (V[:, 2] > zcut)
+            skirt = (hcx, hcy, hz0, body_z0, (zhem - tz0) * kz + hz0)
+            for p in me.polygons:   # its lining shows only from under the hem
+                if seen_out[p.index] and not seen_level[p.index] and is_skirt[list(p.vertices)].all():
+                    seen_out[p.index] = False
+            log(f"outfit: a skirt, moved as one piece (width x{kx:.2f}, height x{kz:.2f}), hem at {skirt[4]:.2f} m")
+    if ankle and not (skirt and skirt[4] < min(ankle.values())):
+        add_soles(min(jt["LeftFoot"].z, jt["RightFoot"].z))
     me.vertices.foreach_set("co", V2.ravel())
     t_mesh.parent = None
     t_mesh.matrix_world = Matrix()   # V2 is in world space
@@ -906,10 +996,70 @@ def fit_outfit(path):
         t_mesh.modifiers.remove(m)
     # (its vertex groups stay: rig.py's weights for this very mesh, with the same bone names)
 
-    # --- 2. what is outfit: colour unlike skin or hair, or standing off the body; below the neck
     cur = world_verts(body)
     skin_v = np.zeros(len(cur), bool)
     skin_v[body_only_vertices()] = True
+    if skirt:
+        # room for the legs and feet: the skirt is scaled out from its middle, by a factor that
+        # changes smoothly with height and direction, so its folds and layers keep their order
+        hcx, hcy, hz0, hfl, hem = skirt
+        gi_ = {g.index for g in body.vertex_groups if g.name.startswith(("Left", "Right"))
+               and g.name.endswith(("UpLeg", "Leg", "Foot", "ToeBase"))}
+        lv = np.array([skin_v[v.index] and any(x.group in gi_ and x.weight > 0.3 for x in v.groups)
+                       for v in body.data.vertices])
+        NA, DZ = 36, 0.03
+        nz = int((hz0 - hfl) / DZ) + 1
+
+        def polar(Q):
+            th = (np.arctan2(Q[:, 1] - hcy, Q[:, 0] - hcx) % (2 * math.pi)) / (2 * math.pi) * NA
+            return th, np.clip((Q[:, 2] - hfl) / DZ, 0, nz - 1), np.hypot(Q[:, 0] - hcx, Q[:, 1] - hcy)
+        need = np.zeros((nz, NA))
+        L = cur[lv & (cur[:, 2] < hz0 - 0.1) & (cur[:, 2] > max(hem - 0.03, hfl + 0.08))]   # (a long hem drapes over the toes)
+        th, zi, rr = polar(L)
+        np.maximum.at(need, (zi.astype(int), th.astype(int) % NA), rr + 0.02)
+        need = np.maximum.reduce([np.roll(need, k_, 1) for k_ in (-1, 0, 1)])
+        have = np.full((nz, NA), 9.0)      # the cloth's outside, seen from all round at each height
+        sb = BVHTree.FromPolygons([Vector(c) for c in V2], [p.vertices[:] for p in me.polygons
+                                                            if seen_out[p.index] and is_skirt[list(p.vertices)].all()])
+        for zi_ in range(nz):
+            for ai in range(NA):
+                a_ = (ai + 0.5) / NA * 2 * math.pi
+                d_ = Vector((math.cos(a_), math.sin(a_), 0))
+                mid_ = Vector((hcx, hcy, hfl + (zi_ + 0.5) * DZ))
+                hit = sb.ray_cast(mid_ + d_ * 1.5, -d_, 1.5)[0]
+                if hit is not None:
+                    have[zi_, ai] = max((hit - mid_).length, 0.03)
+        for zi_ in range(nz - 2, -1, -1):   # (below the hem's lowest edge: as just above it)
+            have[zi_] = np.where(have[zi_] > 8, have[zi_ + 1], have[zi_])
+        # (gaps, where TRELLIS's hands touched the cloth, let a ray through to a fold inside)
+        med = np.median([np.roll(have, k_, 1) for k_ in range(-4, 5)], 0)
+        have = np.maximum(have, 0.85 * med)
+        F = np.clip(need / have, 1, 2.2)
+        # from nothing at the hips, where the cloth is only lifted off the skin (step 3)
+        F = 1 + (F - 1) * np.clip((hz0 - 0.12 - (hfl + (np.arange(nz) + 0.5) * DZ)) / 0.25, 0, 1)[:, None]
+        up = lambda M, k_: np.vstack([M[min(nz - 1, max(0, i + k_))][None] for i in range(nz)])
+        for _ in range(2):
+            F = np.maximum.reduce([np.roll(F, k_, 1) for k_ in (-1, 0, 1)] + [up(F, -1), up(F, 1)])
+        for _ in range(4):
+            F = (np.roll(F, 1, 1) + 2 * F + np.roll(F, -1, 1)) / 4
+            F = (up(F, -1) + 2 * F + up(F, 1)) / 4
+        F = np.maximum.accumulate(F[::-1], 0)[::-1]     # never in again on the way down: cloth hangs, it doesn't balloon
+        idx = np.where(is_skirt)[0]
+        th, zi, rr = polar(V2[idx])
+        a0, z0_ = np.floor(th).astype(int), np.floor(zi).astype(int)
+        fa, fz = th - a0, zi - z0_
+        z1_ = np.minimum(z0_ + 1, nz - 1)
+        f_ = ((F[z0_, a0 % NA] * (1 - fa) + F[z0_, (a0 + 1) % NA] * fa) * (1 - fz)
+              + (F[z1_, a0 % NA] * (1 - fa) + F[z1_, (a0 + 1) % NA] * fa) * fz)
+        V2[idx, 0] = hcx + (V2[idx, 0] - hcx) * f_
+        V2[idx, 1] = hcy + (V2[idx, 1] - hcy) * f_
+        me.vertices.foreach_set("co", V2.ravel())
+        me.update()
+        log(f"outfit: skirt let out for the legs, up to x{f_.max():.2f}")
+    at = me.attributes.new("m3d_skirt", "INT", "POINT")   # survives the deletions, for the skirt bones
+    at.data.foreach_set("value", is_skirt.astype(np.int32))
+
+    # --- 2. what is outfit: colour unlike skin or hair, or standing off the body; below the neck
     bpolys = [list(p.vertices) for p in body.data.polygons if all(skin_v[i] for i in p.vertices)]
     bvh = BVHTree.FromPolygons([Vector(c) for c in cur], bpolys)
     img = None
@@ -963,6 +1113,23 @@ def fit_outfit(path):
         b_ = rig.data.bones.get(bn_)
         if b_:
             is_skin |= (dskin < 16) & (np.linalg.norm(cen - np.array((rig.matrix_world @ b_.head_local)[:]), axis=1) < 0.2)
+    # and along the legs: TRELLIS's bare shins under a skirt can sit well off the template's
+    for bn_ in ("LeftUpLeg", "RightUpLeg", "LeftLeg", "RightLeg"):
+        b_ = rig.data.bones.get(bn_)
+        if b_:
+            p0 = np.array((rig.matrix_world @ b_.head_local)[:])
+            d_ = np.array((rig.matrix_world @ b_.tail_local)[:]) - p0
+            t_ = np.clip(((cen - p0) @ d_) / max(d_ @ d_, 1e-9), 0, 1)
+            is_skin |= (dskin < 16) & (np.linalg.norm(cen - (p0 + t_[:, None] * d_), axis=1) < 0.2)
+    # and below the hips, when the clothes there are plainly not skin-coloured (so not a nude
+    # skirt), anything exactly skin-coloured is TRELLIS's leg, even hanging from the hem
+    if all(n in rig.data.bones for n in ("LeftUpLeg", "RightUpLeg")):
+        hz_ = ((rig.matrix_world @ rig.data.bones["LeftUpLeg"].head_local).z +
+               (rig.matrix_world @ rig.data.bones["RightUpLeg"].head_local).z) / 2
+        below = cen[:, 2] < hz_ - 0.05
+        rest_ = below & ~is_skin
+        if rest_.sum() > 100 and np.median(dskin[rest_]) > 30:
+            is_skin |= below & (dskin < 8)
     head_b = rig.data.bones.get("Head")   # collars and necklines reach up the neck: the head starts at the jaw
     head_z = (rig.matrix_world @ head_b.head_local).z if head_b else neck_z + 0.08
     is_head = cen[:, 2] > head_z
@@ -972,22 +1139,30 @@ def fit_outfit(path):
     pit_z = (rig.matrix_world @ arm_b.head_local).z - 0.06 if arm_b else neck_z - 0.15
     is_hair |= (cen[:, 2] > pit_z - 0.08) & (dhair < 28)   # near the shoulders: roughly hair-coloured
     is_hair |= (cen[:, 2] > pit_z - 0.22) & (dhair < 18)   # ends of long hair down the sides of the chest
-    # TRELLIS fills a gown or a coat with the legs or body it guessed underneath: only the
-    # outer shell counts (a face whose outward ray hits the mesh again is inside something)
-    tbvh = BVHTree.FromPolygons([Vector(c) for c in V2], [p.vertices[:] for p in P])
-    inner = np.zeros(nP, bool)
-    for p in P:
-        nrm = p.normal
-        if nrm.length < 0.5:
+    # TRELLIS fills a gown or a coat with the legs or body it guessed underneath, and gives cloth
+    # a lining: only what can be seen from outside counts
+    inner = ~seen_out
+    # a foot in a shoe (most of what TRELLIS made there isn't skin): the shoe keeps its own shape,
+    # nothing on it is taken for skin, and the template's foot goes
+    shod = {}
+    for side, az in ankle.items():
+        g_ = [rig.data.bones.get(side + n) for n in ("Foot", "ToeBase")]
+        if not all(g_) or (skirt and skirt[4] < az):   # (under a gown to the floor there's no telling)
             continue
-        # hidden only if both ways along the normal hit the mesh: TRELLIS flips some patches'
-        # normals, and a flipped outer face sees the inside of the back through itself
-        # (and crumpled cloth's normals point anywhere: seen from the front, back or a side, it's outer)
-        c_ = Vector(cen[p.index])
-        # (rays start 2 cm out: a crumpled fold right next to a face isn't a layer over it)
-        if all(tbvh.ray_cast(c_ + d_ * 0.02, d_, 0.6)[0] is not None for d_ in
-               (nrm, -nrm, Vector((0, -1, 0)), Vector((0, 1, 0)), Vector((1, 0, 0)), Vector((-1, 0, 0)))):
-            inner[p.index] = True
+        fx = (rig.matrix_world @ g_[0].head_local)
+        at_foot = (cen[:, 2] < az) & (np.abs(cen[:, 0] - fx.x) < 0.12) & seen_out
+        if at_foot.sum() > 50 and (dskin[at_foot] >= 16).mean() > 0.6:
+            shod[side] = at_foot
+            is_skin &= ~at_foot
+    if shod:
+        log(f"outfit: shoes on {len(shod)} feet")
+    # a gown to the floor with no feet showing in TRELLIS's model: none show here either
+    feet_hidden = False
+    if skirt and skirt[4] < skirt[3] + 0.05:
+        low_ = seen_out & (cen[:, 2] < skirt[3] + 0.12)
+        bare = (dskin[low_] < 16).mean() if low_.any() else 1
+        feet_hidden = bool(bare < 0.03)
+        log(f"outfit: a gown to the floor, {bare:.1%} skin at the hem: feet {'hidden' if feet_hidden else 'kept'}")
     hair_keep = np.zeros(nP, bool)
     if SPEC.get("hair_from_outfit"):
         # TRELLIS's hair: hair-coloured, anywhere on the head or hanging down, but never over the
@@ -1070,6 +1245,14 @@ def fit_outfit(path):
     seen = np.zeros(nP, bool)
     small = []
     total = max(1, int(keep.sum()))
+    _b = rig.data.bones
+    _W = rig.matrix_world
+    if all(n in _b for n in ("LeftUpLeg", "RightUpLeg", "LeftLeg", "RightLeg")):
+        hip_z = ((_W @ _b["LeftUpLeg"].head_local).z + (_W @ _b["RightUpLeg"].head_local).z) / 2
+        knee_z = ((_W @ _b["LeftLeg"].head_local).z + (_W @ _b["RightLeg"].head_local).z) / 2
+        mid_x = ((_W @ _b["LeftUpLeg"].head_local).x + (_W @ _b["RightUpLeg"].head_local).x) / 2
+    else:
+        hip_z = knee_z = mid_x = None
     for i in range(nP):
         if not keep[i] or seen[i]:
             continue
@@ -1085,6 +1268,12 @@ def fit_outfit(path):
         # specks, and loose pieces up by the shoulders (hair strands TRELLIS left on them)
         if len(comp) < 150 or (len(comp) < 0.05 * total and cen[comp, 2].mean() > pit_z and not beard[comp].any()
                                 and (np.median(dhair[comp]) < 28 or np.median(dskin[comp]) < 20)):
+            small += comp
+        # TRELLIS's own bare legs, left loose under a skirt off the template's (skin-coloured,
+        # below the hips, not hanging between the legs as a nude skirt would)
+        elif (hip_z is not None and len(comp) < 0.15 * total and cen[comp, 2].mean() < hip_z
+              and np.median(dskin[comp]) < 16
+              and not ((np.abs(cen[comp, 0] - mid_x) < 0.03) & (np.abs(cen[comp, 2] - knee_z) < 0.06)).any()):
             small += comp
     keep[small] = False
     if beard.any():
@@ -1109,6 +1298,12 @@ def fit_outfit(path):
     # still closer than 4 mm is lifted off the nearest skin.
     me.update()
     V3 = np.array([v.co[:] for v in me.vertices])
+    foot_v = np.zeros(len(cur), bool)     # the template's feet inside shoes
+    for side in shod:
+        gi_ = {g.index for g in body.vertex_groups if g.name in (side + "Foot", side + "ToeBase")}
+        foot_v |= np.array([sum(x.weight for x in v.groups if x.group in gi_) > 0.5 for v in body.data.vertices])
+    if foot_v.any():
+        bvh = BVHTree.FromPolygons([Vector(c) for c in cur], [q for q in bpolys if not foot_v[q].any()])
     VN = np.zeros_like(V3)
     me.vertices.foreach_get("normal", VN.ravel())
     pushed, moved = 0, []
@@ -1129,6 +1324,17 @@ def fit_outfit(path):
         V3[i] = np.array(p0[:])
         if (V3[i] != c).any():
             moved.append(i)
+    if skirt and hem < hfl + 0.15:   # a hem pooled on the floor lies over the feet, not under them
+        sk = np.zeros(len(V3), np.int32)
+        me.attributes["m3d_skirt"].data.foreach_get("value", sk)
+        n_over = 0
+        for i in np.where((sk > 0) & (V3[:, 2] < hfl + 0.12))[0]:
+            loc, nrm, _, d = bvh.ray_cast(Vector((V3[i, 0], V3[i, 1], hfl + 0.12)), Vector((0, 0, -1)), 0.2)
+            if loc is not None and nrm.z > 0 and V3[i, 2] < loc.z + 0.022:
+                V3[i, 2] = loc.z + 0.022
+                moved.append(i)
+                n_over += 1
+        log(f"outfit: hem draped over the feet at {n_over:,} vertices")
     floor_z = cur[skin_v, 2].min()   # a hem TRELLIS let pool below the feet stops at the floor
     V3[:, 2] = np.maximum(V3[:, 2], floor_z + 0.003)
     me.vertices.foreach_set("co", V3.ravel())
@@ -1198,15 +1404,36 @@ def fit_outfit(path):
                     seen_v[k_] = True
                     stack.append(k_)
         if len(comp) < 0.02 * nskin:
-            covered[comp] = True
+            # (but a band right round a limb, a shin between a skirt and boots, is on show:
+            # its skin faces all four sides; the inside of a thigh, showing through porous
+            # TRELLIS trousers, faces three)
+            nh = bn[comp][:, :2]
+            sides = sum(((nh @ np.array(d_)) > 0.7).sum() >= 3 for d_ in ((1, 0), (-1, 0), (0, 1), (0, -1)))
+            if sides < 4:
+                covered[comp] = True
+            elif os.environ.get("HB_DEBUG"):
+                log(f"band kept: {len(comp)} vertices, z {cur[comp, 2].min():.2f}-{cur[comp, 2].max():.2f}, sides {sides}")
+    for i in np.where(foot_v & ~covered)[0]:   # a foot in a shoe, but not the bare instep of a pump
+        if obvh.find_nearest(Vector(cur[i]), 0.045)[0] is not None:
+            covered[i] = True
+    if skirt:   # the legs inside a skirt, however roomy
+        gi_ = {g.index for g in body.vertex_groups if g.name in ("LeftUpLeg", "RightUpLeg", "LeftLeg", "RightLeg")}
+        for v in body.data.vertices:
+            if skirt[4] + 0.05 < cur[v.index, 2] < skirt[2] and sum(x.weight for x in v.groups if x.group in gi_) > 0.5:
+                covered[v.index] = True
+    if feet_hidden:
+        gi_ = {g.index for g in body.vertex_groups if g.name in ("LeftFoot", "RightFoot", "LeftToeBase", "RightToeBase")}
+        for v in body.data.vertices:
+            if any(x.group in gi_ and x.weight > 0.05 for x in v.groups):
+                covered[v.index] = True
     ring = covered.copy()
     for a_, b_ in edges:   # erode: a covered vertex next to an uncovered one stays
         if covered[a_] != covered[b_]:
             ring[a_] = ring[b_] = False
-    # feet and ankles stay: they step out from under a gown (half-hidden ones float as toe tips)
+    # bare feet and ankles stay: they step out from under a gown (half-hidden ones float as toe tips)
     for bn_ in ("LeftFoot", "RightFoot", "LeftToeBase", "RightToeBase"):
         g_ = body.vertex_groups.get(bn_)
-        if g_:
+        if g_ and not feet_hidden and not bn_.startswith(tuple(shod)):
             gi_ = g_.index
             for v in body.data.vertices:
                 if any(x.group == gi_ and x.weight > 0.05 for x in v.groups):   # (and the ankle round them)
@@ -1323,11 +1550,14 @@ def add_skirt_bones(outfit):
     hip = W @ bones["Hips"].head_local
     me = outfit.data
     V = np.array([v.co[:] for v in me.vertices])   # (the outfit is in world space)
-    between = (np.abs(V[:, 0]) < 0.03) & (np.abs(V[:, 2] - knee_z) < 0.06)
-    if between.sum() < 5:
+    al = me.attributes.get("m3d_skirt")
+    on = np.zeros(len(V), np.int32)
+    if al is not None:
+        al.data.foreach_get("value", on)
+    if on.sum() < 50:
         return 0
     root_z = (W @ bones["LeftUpLeg"].head_local).z - 0.02
-    hem_z = V[:, 2].min() + 0.02
+    hem_z = V[on > 0, 2].min() + 0.02
     if root_z - hem_z < 0.2:
         return 0
     ob = BVHTree.FromPolygons([Vector(c) for c in V], [p.vertices[:] for p in me.polygons])
@@ -1360,23 +1590,37 @@ def add_skirt_bones(outfit):
         end.tail = parent.tail + (parent.tail - parent.head).normalized() * 0.03
         end.parent, end.use_connect, end.use_deform = parent, True, False
     bpy.ops.object.mode_set(mode="OBJECT")
-    # weights: below the hips the skirt chains take over, fully by the hem
+    # weights: below the hips, TRELLIS's own weights (often crossed between the legs) give way
+    # to clean ones: each side of the skirt follows its own leg (thigh above the knee, shin
+    # below, blended across the middle), so a wide step carries the hem with the foot; the
+    # spring chains keep a share for the swing
     ang = np.arctan2(V[:, 1] - cy, V[:, 0] - cx) % (2 * math.pi)
     seg = 2 * math.pi / SKIRT_CHAINS
-    # the legs keep half the hem, so a wide step opens the skirt instead of leaving it; the
-    # springs add the swing
-    s_ = 0.5 * np.clip((root_z - V[:, 2]) / 0.25, 0, 1) ** 1.5
-    for vi in (int(i) for i in np.where(s_ > 0.01)[0]):
+    ramp = np.clip((root_z - V[:, 2]) / 0.25, 0, 1) ** 1.5 * (on > 0)     # (not boots below it)
+    LEGS = 0.7
+    left = np.clip((V[:, 0] - cx) / 0.06 * 0.5 + 0.5, 0, 1)   # 1 on her left (+x), 0.5 in the middle
+    left = left * left * (3 - 2 * left)
+    shin = np.clip((knee_z + 0.08 - V[:, 2]) / 0.16, 0, 1)    # thigh to shin across the knee
+    groups = {}
+    for bn in ("LeftUpLeg", "LeftLeg", "RightUpLeg", "RightLeg"):
+        groups[bn] = outfit.vertex_groups.get(bn) or outfit.vertex_groups.new(name=bn)
+    for vi in (int(i) for i in np.where(ramp > 0.01)[0]):
         v = me.vertices[vi]
+        r = float(ramp[vi])
         for g in list(v.groups):
-            outfit.vertex_groups[g.group].add([vi], float(g.weight * (1 - s_[vi])), "REPLACE")
+            outfit.vertex_groups[g.group].add([vi], float(g.weight * (1 - r)), "REPLACE")
+        for side, sw in (("Left", left[vi]), ("Right", 1 - left[vi])):
+            for part_, pw in (("UpLeg", 1 - shin[vi]), ("Leg", shin[vi])):
+                w = r * LEGS * float(sw) * float(pw)
+                if w > 1e-4:
+                    groups[side + part_].add([vi], w, "ADD")
         a0 = int(ang[vi] // seg) % SKIRT_CHAINS
         a1, fa = (a0 + 1) % SKIRT_CHAINS, (ang[vi] % seg) / seg
         t = np.clip((root_z - V[vi, 2]) / (root_z - hem_z) * SKIRT_LINKS, 0, SKIRT_LINKS - 1e-3)
         j0 = int(t)
         for ci, cw in ((a0, 1 - fa), (a1, fa)):
             g = outfit.vertex_groups.get(f"Skirt{ci}_{j0}") or outfit.vertex_groups.new(name=f"Skirt{ci}_{j0}")
-            g.add([vi], float(s_[vi] * cw), "ADD")
+            g.add([vi], float(r * (1 - LEGS) * cw), "ADD")
     log(f"skirt: {SKIRT_CHAINS} chains of {SKIRT_LINKS} bones from {root_z:.2f} to {hem_z:.2f} m")
     return SKIRT_CHAINS
 
