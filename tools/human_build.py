@@ -641,6 +641,36 @@ def paint_face(concept):
     if len(chosen) < 200:
         log(f"face paint skipped: only {len(chosen)} face polygons can take the texture")
         return None
+    # the sides of the nose and the nostrils are too steep for that, and would stand out as patches
+    # of plain skin: small islands there, with the painted face all around them, join in
+    taken, by_edge = set(chosen), {}
+    for pi in polys:
+        if pi not in taken:
+            for e in me.polygons[pi].edge_keys:
+                by_edge.setdefault(e, []).append(pi)
+    front = np.unique([v for pi in chosen for v in me.polygons[pi].vertices])
+    mid = front[np.abs(cur[front, 0]) < 0.01]
+    tip = cur[mid[cur[mid, 1].argmin()]]
+    seen, sides = set(), 0
+    for pi in polys:
+        if pi in taken or pi in seen:
+            continue
+        isle, todo = [], [pi]
+        seen.add(pi)
+        while todo:
+            q = todo.pop()
+            isle.append(q)
+            for e in me.polygons[q].edge_keys:
+                for o in by_edge[e]:
+                    if o not in seen:
+                        seen.add(o)
+                        todo.append(o)
+        vi = np.unique([v for q in isle for v in me.polygons[q].vertices])
+        d = cur[vi] - tip
+        if len(isle) < 150 and np.abs(d[:, 0]).max() < 0.035 and np.abs(d[:, 2]).max() < 0.035 and d[:, 1].max() < 0.045:
+            chosen += isle
+            sides += len(isle)
+    log(f"nose: {sides} steep polygons take the face paint too")
     face_mat = mat.copy()
     face_mat.name = f"{NAME}-face"
     face_mat["m3d_face"] = True
