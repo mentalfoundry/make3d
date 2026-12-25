@@ -112,20 +112,30 @@ def resolve_vrm(v):
     sys.exit(f"no VRM at {v} or {cand}")
 
 
-def quality_check(vrm, clips_dir, out):
-    """Run checkavatar on a template human's VRM (in the venv, for numpy) and print what it says.
-    Only advice: whatever goes wrong here, the avatar itself is made."""
+def _advice(what, script, *args):
+    """Run one of the tools that need the venv's numpy and print what it says. The avatar and its
+    clips are fine without it, so whatever goes wrong here is only mentioned."""
     py = os.path.join(TOOLS, "..", "venv", "bin", "python")
     try:
-        r = subprocess.run([py, os.path.join(TOOLS, "checkavatar.py"), vrm, "--clips", clips_dir, "-o", out],
-                           capture_output=True, text=True, timeout=400)
+        r = subprocess.run([py, os.path.join(TOOLS, script), *args], capture_output=True, text=True, timeout=400)
         if r.returncode == 0:
             print(r.stdout.rstrip(), flush=True)
             return
         why = (r.stderr.strip().splitlines() or ["?"])[-1]
     except (OSError, subprocess.TimeoutExpired) as e:
         why = str(e)
-    print(f"  check: couldn't run ({why[:300]})", flush=True)
+    print(f"  {what}: couldn't run ({why[:300]})", flush=True)
+
+
+def quality_check(vrm, clips_dir, out):
+    """Look for faults in a template human's avatar as it moves (checkavatar)."""
+    _advice("check", "checkavatar.py", vrm, "--clips", clips_dir, "-o", out)
+
+
+def fit_hands(vrms, clips_dir):
+    """Turn the arms in the clips so the hands stay out of these avatars' clothes (fitclips)."""
+    if any(f.endswith(".vrma") for f in os.listdir(clips_dir)):
+        _advice("hands", "fitclips.py", *vrms, "--clips", clips_dir)
 
 
 def _run(vrm, job, files, out_png, timeout=240, page=None):

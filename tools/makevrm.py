@@ -28,7 +28,7 @@ In Open WebUI: Workspace > Models > edit the model > Voice avatar > upload the .
 the idle/listening/speaking clips to their states, and each gesture with its name and the
 description, all listed in voice-animations/openwebui.json. The avatar shows in voice calls.
 """
-import argparse, os, subprocess, sys, time
+import argparse, glob, os, subprocess, sys, time
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
@@ -87,11 +87,14 @@ def main():
         progress.report(0.45 if human and not a.no_check else 0.95, "body animations")
         anims = vrma.make_all(os.path.join(d, "voice-animations"), a.arms)
     vrm = os.path.join(d, f"{name}.vrm")
+    if human and anims:   # a character pack's outfits wear the same clips
+        looks = sorted(glob.glob(os.path.join(glob.escape(d), "pack", "looks", "*.vrm")))
+        vrma_preview.fit_hands([vrm] + looks, os.path.join(d, "voice-animations"))
     for ext in (".png", ".json"):   # the last avatar's
         if os.path.isfile(os.path.join(d, f"{name}-check{ext}")):
             os.remove(os.path.join(d, f"{name}-check{ext}"))
     if human and not a.no_check:
-        progress.report(0.5, "checking it in motion")
+        progress.report(0.75, "checking it in motion")
         vrma_preview.quality_check(vrm, os.path.join(d, "voice-animations"), os.path.join(d, f"{name}-check"))
     progress.report(1.0)
 

@@ -404,6 +404,16 @@ def part_persona(cfg, pack, name):
     log("  -> persona.txt, utsuwa.json, openwebui.json")
 
 
+def fit_clips(name, base, pack):
+    """Template humans: keep the hands out of the clothes, in every outfit."""
+    vrm = os.path.join(pack, f"{name}.vrm")
+    if os.path.isfile(vrm) and os.path.isdir(anim_dir(name)) and os.path.isfile(os.path.join(OUT, base, f"{base}-human.json")):
+        import vrma_preview
+        looks = os.path.join(pack, "looks")
+        vrma_preview.fit_hands([vrm] + sorted(os.path.join(looks, f) for f in (os.listdir(looks) if os.path.isdir(looks) else [])
+                                              if f.endswith(".vrm")), anim_dir(name))
+
+
 def part_previews(cfg, name, base, pack):
     import vrma_preview
     vrm = os.path.join(pack, f"{name}.vrm")
@@ -523,8 +533,12 @@ def main():
     done = 0
     m = cfg.get("model") or {}
     base = (m.get("name") or name) if m.get("source") == "existing" else name
+    refit = False   # the clips, or what they are worn with, changed
     for p in parts:
         with progress.part(done / total, (done + weights[p]) / total, p):
+            if p == "previews" and refit:
+                fit_clips(name, base, pack)
+                refit = False
             log(f"== {p}")
             if p == "model":
                 base = part_model(cfg, name, a.rebuild_model)
@@ -542,7 +556,10 @@ def main():
                 part_persona(cfg, pack, name)
             elif p == "previews":
                 part_previews(cfg, name, base, pack)
+        refit = refit or p in ("vrm", "looks", "animations")
         done += weights[p]
+    if refit:
+        fit_clips(name, base, pack)
     if os.path.exists(os.path.join(pack, "openwebui.json")):
         write_readme(cfg, name, pack)
     progress.report(1.0)

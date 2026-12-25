@@ -1,0 +1,4 @@
+#!/bin/sh
+# Launcher: works from anywhere, including a symlink in ~/.local/bin
+T="$(dirname "$(readlink -f "$0")")/.."
+exec "$T/venv/bin/python" "$T/tools/fitclips.py" "$@"

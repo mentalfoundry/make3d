@@ -833,6 +833,12 @@ VRM 1.0 apps, but only Open WebUI's checks have been run on it.
   tongue move with the lips), the moods are ARKit mixes, and `lookUp/Down/Left/Right` turn the
   eyes, so the avatar's gaze can follow the camera. Textures go in as JPEG (about 7 MiB).
   The points below are about TRELLIS characters.
+- **Hands clear of the clothes** (template humans; also `bin/fitclips <name>`). A clip only says
+  how the bones turn, so on wide hips or a full skirt a resting hand can end up inside. After
+  the clips are written, each is played on the avatar and an arm that goes in is swung out
+  from the shoulder, smoothly and just far enough. In a character pack the clips are fitted to
+  the avatar and all its outfits. What was added is noted in the clip and taken out before it
+  is fitted again, so nothing builds up.
 - **Quality check** (template humans; also `bin/checkavatar <name>`). After the clips are
   written, the avatar is played through every one of them with three-vrm, swinging hair and
   skirts included, and its mesh is measured at three moments of each: skin showing through
