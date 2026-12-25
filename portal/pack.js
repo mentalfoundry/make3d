@@ -147,9 +147,9 @@ async function packPage(arg) {
     </div>
 
 
-    ${["faces.png", "animations.png"].some(has) || Object.keys(files).some(f => f.startsWith("backgrounds/")) ? `<div class="card stack"><h3 style="margin:0">Pictures</h3><div class="media-grid">
-      ${Object.keys(files).filter(f => /^(faces|animations)\.png$|^backgrounds\/.*\.(png|jpe?g|webp)$/.test(f)).sort().map(f =>
-        `<div class="media"><a href="${packFile(name, f, files)}" target="_blank"><img loading="lazy" src="${packFile(name, f, files)}" alt="${esc(f)}"></a><div class="cap"><span>${esc(f)}</span><span class="muted">${fmtSize(files[f].size)}</span></div></div>`).join("")}
+    ${["faces.png", "animations.png", "check.png"].some(has) || Object.keys(files).some(f => f.startsWith("backgrounds/")) ? `<div class="card stack"><h3 style="margin:0">Pictures</h3><div class="media-grid">
+      ${Object.keys(files).filter(f => /^(faces|animations|check)\.png$|^backgrounds\/.*\.(png|jpe?g|webp)$/.test(f)).sort().map(f =>
+        `<div class="media"><a href="${packFile(name, f, files)}" target="_blank"><img loading="lazy" src="${packFile(name, f, files)}" alt="${esc(f)}"></a><div class="cap"><span>${f === "check.png" ? "Quality check: circled spots to look at" : esc(f)}</span><span class="muted">${fmtSize(files[f].size)}</span></div></div>`).join("")}
     </div></div>` : ""}
 
     <details class="card" id="pk-settings"${sub === "edit" ? " open" : ""}><summary><h3 style="display:inline">Settings</h3> <span class="small muted">character, voice, model, outfits, animations, backgrounds</span></summary>

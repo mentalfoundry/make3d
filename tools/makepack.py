@@ -19,6 +19,7 @@ which clip goes where. The rest goes to out/<name>/pack/ (the zip has both):
   utsuwa.json            animation names/descriptions for Utsuwa's Animations settings
   openwebui.json         voice-avatar states and gestures for Open WebUI
   faces.png, animations.png   previews rendered with three-vrm
+  check.png, check.json       template humans: faults found in motion, if any (checkavatar; not in the zip)
   README.md              upload steps for Utsuwa and Open WebUI
 
 Template: templates/charpack.yaml (fields documented there).
@@ -403,7 +404,7 @@ def part_persona(cfg, pack, name):
     log("  -> persona.txt, utsuwa.json, openwebui.json")
 
 
-def part_previews(cfg, name, pack):
+def part_previews(cfg, name, base, pack):
     import vrma_preview
     vrm = os.path.join(pack, f"{name}.vrm")
     if not os.path.isfile(vrm):
@@ -416,6 +417,8 @@ def part_previews(cfg, name, pack):
     if clips:
         vrma_preview.render(vrm, clips, os.path.join(pack, "animations.png"))
     log("  -> faces.png" + (", animations.png" if clips else ""))
+    if os.path.isfile(os.path.join(OUT, base, f"{base}-human.json")):
+        vrma_preview.quality_check(vrm, adir, os.path.join(pack, "check"))   # now with the pack's own clips
 
 
 def write_readme(cfg, name, pack):
@@ -538,7 +541,7 @@ def main():
             elif p == "persona":
                 part_persona(cfg, pack, name)
             elif p == "previews":
-                part_previews(cfg, name, pack)
+                part_previews(cfg, name, base, pack)
         done += weights[p]
     if os.path.exists(os.path.join(pack, "openwebui.json")):
         write_readme(cfg, name, pack)

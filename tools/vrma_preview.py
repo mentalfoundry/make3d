@@ -112,7 +112,25 @@ def resolve_vrm(v):
     sys.exit(f"no VRM at {v} or {cand}")
 
 
-def _run(vrm, job, files, out_png, timeout=240):
+def quality_check(vrm, clips_dir, out):
+    """Run checkavatar on a template human's VRM (in the venv, for numpy) and print what it says.
+    Only advice: whatever goes wrong here, the avatar itself is made."""
+    py = os.path.join(TOOLS, "..", "venv", "bin", "python")
+    try:
+        r = subprocess.run([py, os.path.join(TOOLS, "checkavatar.py"), vrm, "--clips", clips_dir, "-o", out],
+                           capture_output=True, text=True, timeout=400)
+        if r.returncode == 0:
+            print(r.stdout.rstrip(), flush=True)
+            return
+        why = (r.stderr.strip().splitlines() or ["?"])[-1]
+    except (OSError, subprocess.TimeoutExpired) as e:
+        why = str(e)
+    print(f"  check: couldn't run ({why[:300]})", flush=True)
+
+
+def _run(vrm, job, files, out_png, timeout=240, page=None):
+    """Load `page` (default: the contact sheet) in headless Firefox with the VRM and files at hand,
+    and wait for what it posts back. Writes its picture to out_png, or returns it all (None)."""
     result = {}
     done = threading.Event()
 
@@ -123,7 +141,7 @@ def _run(vrm, job, files, out_png, timeout=240):
         def do_GET(self):
             path = self.path.split("?")[0]
             if path == "/":
-                body, ctype = PAGE.encode(), "text/html"
+                body, ctype = (page or PAGE).encode(), "text/html"
             elif path == "/job.json":
                 body, ctype = json.dumps(job).encode(), "application/json"
             elif path == "/model.vrm":
@@ -168,6 +186,8 @@ def _run(vrm, job, files, out_png, timeout=240):
         raise RuntimeError("preview failed in the browser:\n" + result.get("error", "?"))
     if os.environ.get("VRMA_PREVIEW_DEBUG"):
         print("debug:", result.get("dbg"))
+    if out_png is None:
+        return result
     with open(out_png, "wb") as f:
         f.write(base64.b64decode(result["png"].split(",", 1)[1]))
     return out_png

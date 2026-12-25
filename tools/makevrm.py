@@ -34,6 +34,7 @@ TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
 import progress  # noqa: E402
 import vrma  # noqa: E402
+import vrma_preview  # noqa: E402
 
 HOME3D = os.path.dirname(TOOLS)
 OUT = os.path.join(HOME3D, "out")
@@ -53,6 +54,8 @@ def main():
     ap.add_argument("--arms", type=float, default=74.0,
                     help="in the animations, arms hang this many degrees below horizontal (default 74; lower for bulky outfits)")
     ap.add_argument("--no-animations", action="store_true", help="skip the idle/listening/speaking and gesture clips")
+    ap.add_argument("--no-check", action="store_true",
+                    help="template humans: skip the quality check (skin through clothes, holes, stretched cloth...)")
     a = ap.parse_args()
     if not 0.3 <= a.mouth <= 2:
         sys.exit("--mouth must be between 0.3 and 2")
@@ -81,16 +84,22 @@ def main():
         sys.exit(f"{script} failed:\n" + "\n".join(err[-25:]))
     anims = None
     if not a.no_animations:
-        progress.report(0.95, "body animations")
+        progress.report(0.45 if human and not a.no_check else 0.95, "body animations")
         anims = vrma.make_all(os.path.join(d, "voice-animations"), a.arms)
+    vrm = os.path.join(d, f"{name}.vrm")
+    for ext in (".png", ".json"):   # the last avatar's
+        if os.path.isfile(os.path.join(d, f"{name}-check{ext}")):
+            os.remove(os.path.join(d, f"{name}-check{ext}"))
+    if human and not a.no_check:
+        progress.report(0.5, "checking it in motion")
+        vrma_preview.quality_check(vrm, os.path.join(d, "voice-animations"), os.path.join(d, f"{name}-check"))
     progress.report(1.0)
 
-    vrm = os.path.join(d, f"{name}.vrm")
     mib = os.path.getsize(vrm) / 2 ** 20
     print(f"\n== done in {time.time() - t0:.0f} s")
     print(f"  avatar:  {vrm}  ({mib:.1f} MiB)")
     mouth = "mouth=yes" in r.stdout
-    print(f"  check:   {d}/{name}-vrm.png  (T-pose" + ("; mouth closed and open)" if mouth else ")"))
+    print(f"  picture: {d}/{name}-vrm.png  (T-pose" + ("; mouth closed and open)" if mouth else ")"))
     if not mouth:
         print("  no mouth: Open WebUI will move the body to the speech instead")
     if mib > MAX_MIB:

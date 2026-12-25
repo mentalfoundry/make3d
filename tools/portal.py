@@ -1615,7 +1615,7 @@ def zip_pack(name):
         for src, sub in ((d, ""), (makepack.anim_dir(slug(name)), "voice-animations")):
             for root, _, fs in os.walk(src):
                 for f in sorted(fs):
-                    if not f.startswith("."):
+                    if not f.startswith(".") and f not in ("check.png", "check.json"):   # ours, not the app's
                         full = os.path.join(root, f)
                         z.write(full, os.path.join(slug(name), sub, os.path.relpath(full, src)))
     return buf.getvalue()

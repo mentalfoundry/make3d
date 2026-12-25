@@ -833,6 +833,15 @@ VRM 1.0 apps, but only Open WebUI's checks have been run on it.
   tongue move with the lips), the moods are ARKit mixes, and `lookUp/Down/Left/Right` turn the
   eyes, so the avatar's gaze can follow the camera. Textures go in as JPEG (about 7 MiB).
   The points below are about TRELLIS characters.
+- **Quality check** (template humans; also `bin/checkavatar <name>`). After the clips are
+  written, the avatar is played through every one of them with three-vrm, swinging hair and
+  skirts included, and its mesh is measured at three moments of each: skin showing through
+  clothes, cut edges of the body, holes, stretched or loose cloth, and hands or long hair sunk
+  into the clothes. It takes about 10 seconds. The log lists what it found, `<name>-check.png`
+  shows the worst moments with the spots circled, and `<name>-check.json` has them all. It's
+  advice: the avatar is made either way. `--no-check` skips it; `checkavatar --strict` exits 1
+  if it finds anything. A character pack is checked again with its own clips in the Preview
+  pictures step (`pack/check.png`).
 - **T-pose rest.** VRM players expect a T-pose and put the arms down themselves, so the
   arms are raised into a T-pose, and that becomes the rest pose. The model's own `.glb`/`.fbx` stay in A-pose.
 - **Mouth.** TRELLIS meshes have no separate lips or mouth inside, so the mouth is a jaw
