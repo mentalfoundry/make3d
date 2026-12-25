@@ -12,7 +12,7 @@ and writes <name>.vrm plus <name>-vrm.png (T-pose; the face closed and saying "a
       --python ~/3d/tools/human_vrm.py -- MODEL_DIR [--name NAME] [--out FILE.vrm] [--author NAME]
       [--mouth 1.0] [--no-mouth] [--no-expressions] [--tex 2048]
 """
-import argparse, math, os, sys, time
+import argparse, math, os, re, sys, time
 import bpy
 import numpy as np
 from mathutils import Vector
@@ -211,31 +211,40 @@ if all(k in preset for k in LOOKS):
     vrm["lookAt"] = {"type": "expression", "offsetFromHeadBone": offset,
                      "rangeMapHorizontalInner": rng(30.0), "rangeMapHorizontalOuter": rng(30.0),
                      "rangeMapVerticalDown": rng(25.0), "rangeMapVerticalUp": rng(25.0)}
-# skirt chains (human_build.add_skirt_bones) -> VRM spring bones, the legs as colliders
+# skirt and hair chains (human_build: add_skirt_bones, hang_hair) -> VRM spring bones, with the
+# legs and the back as colliders
 node_of = {nd.get("name"): i for i, nd in enumerate(gl["nodes"])}
-chains = sorted({n_.split("_")[0] for n_ in node_of if n_.startswith("Skirt") and "_" in n_})
-if chains:
-    colliders = []
-    for bn, r in (("LeftUpLeg", 0.075), ("RightUpLeg", 0.075), ("LeftLeg", 0.055), ("RightLeg", 0.055)):
+SPRINGS = {   # chain: (collider group, joint settings, [(bone, radius)])
+    "Skirt": ("legs", {"hitRadius": 0.03, "stiffness": 0.8, "gravityPower": 0.4, "dragForce": 0.45},
+              [("LeftUpLeg", 0.075), ("RightUpLeg", 0.075), ("LeftLeg", 0.055), ("RightLeg", 0.055)]),
+    "Hair": ("back", {"hitRadius": 0.015, "stiffness": 1.0, "gravityPower": 0.15, "dragForce": 0.5},
+             [("Spine", 0.08), ("Spine1", 0.08), ("Spine2", 0.08)])}
+colliders, groups, springs = [], [], []
+for kind, (gname, joint, capsules) in SPRINGS.items():
+    chains = sorted({m.group(1) for m in (re.match(rf"({kind}\d+)_\d+$", n_ or "") for n_ in node_of) if m})
+    if not chains:
+        continue
+    first = len(colliders)
+    for bn, r in capsules:
         b = rig.data.bones.get(bn)
         if b and bn in node_of:   # capsule along the bone (its local +Y)
             colliders.append({"node": node_of[bn], "shape": {"capsule": {
                 "offset": [0.0, 0.0, 0.0], "radius": r, "tail": [0.0, round(b.length, 4), 0.0]}}})
-    springs = []
+    if len(colliders) > first:
+        groups.append({"name": gname, "colliders": list(range(first, len(colliders)))})
     for c in chains:
-        joints = [{"node": node_of[f"{c}_{j}"], "hitRadius": 0.03, "stiffness": 0.8, "gravityPower": 0.4,
-                   "gravityDir": [0.0, -1.0, 0.0], "dragForce": 0.45}
+        joints = [{"node": node_of[f"{c}_{j}"], "gravityDir": [0.0, -1.0, 0.0], **joint}
                   for j in range(10) if f"{c}_{j}" in node_of]
         if joints:
-            springs.append({"name": c.lower(), "joints": joints, "colliderGroups": [0] if colliders else []})
+            springs.append({"name": c.lower(), "joints": joints,
+                            "colliderGroups": [len(groups) - 1] if len(colliders) > first else []})
+    log(f"spring bones: {len(chains)} {kind.lower()} chains, {len(colliders) - first} colliders ({gname})")
+if springs:
     gl.setdefault("extensionsUsed", [])
     if "VRMC_springBone" not in gl["extensionsUsed"]:
         gl["extensionsUsed"].append("VRMC_springBone")
     gl.setdefault("extensions", {})["VRMC_springBone"] = {
-        "specVersion": "1.0", "colliders": colliders,
-        "colliderGroups": [{"name": "legs", "colliders": list(range(len(colliders)))}] if colliders else [],
-        "springs": springs}
-    log(f"spring bones: {len(springs)} skirt chains, {len(colliders)} leg colliders")
+        "specVersion": "1.0", "colliders": colliders, "colliderGroups": groups, "springs": springs}
 data = vrmpack.pack(gl, bin_chunk, vrm, generator="make3d human_vrm.py")
 with open(out_vrm, "wb") as f:
     f.write(data)

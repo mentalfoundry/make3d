@@ -199,6 +199,9 @@ make3d --image my-concept.png --name ana --body human --outfit generated --hair 
    is removed. It keeps TRELLIS's skin weights. A long skirt or gown (cloth between the legs
    at knee height) gets 8 chains of bones round the hips, which the VRM carries as spring
    bones with the legs as colliders: the cloth swings and the legs push it aside.
+   The legs and feet stay on under a skirt (it is open from below): drawn in a little where
+   the cloth is close, weighted like the cloth so they can't come through it, and in plain
+   shorts of its colour from mid-thigh up. Under a gown that hides the feet they are shortened to fit.
    `--hair generated` (experimental) takes the hair from TRELLIS too, matched to the head by
    the eyes; short, stiff styles work, long hair often comes out patchy.
 6. **Humanoid creatures.** The vision model also reads the species (elf, orc, goblin, dwarf,
@@ -208,6 +211,8 @@ make3d --image my-concept.png --name ana --body human --outfit generated --hair 
    accessory that drops with the jaw. Beards are grown from the template's own lower face in
    three layers of hair strands (a long one gets a curtain under the chin) and follow the
    jaw and lips; the face is then painted above the mouth only. Stubble stays painted.
+   Long hair, on anyone, is laid over the clothes, moves with them, and has 3 chains of
+   spring bones for a little swing.
 7. **A face that moves.** The 52 ARKit face shapes and the Oculus visemes, carried onto the
    eyes, teeth, tongue and lashes; a Mixamo-named skeleton in a T-pose.
 
@@ -215,7 +220,7 @@ About 2 minutes from a picture (TRELLIS characters take 10-20). `makevrm` turns 
 voice avatars with real mouth shapes and eyes that follow a gaze; in character packs set
 `model.body: human`, and looks keep the same body and face in other library clothes.
 Limits for now: humanoids only (no tails, wings or animal legs); library hair is the nearest of ten cuts; generated outfits keep
-TRELLIS's creases and a long skirt follows the legs (no cloth bones yet).
+TRELLIS's creases.
 
 ### Styles: `--style`
 
