@@ -343,7 +343,7 @@ def part_animations(cfg, name, only_clips=None):
         run("makevrma.py", "--batch", batch, "--out-dir", adir)
         os.remove(batch)
     idle = next((c["id"] for c in clip_list(cfg) if c["group"] == "idles"), "idle")
-    vrma.lay_over_idle(adir, f"{idle}.vrma")   # nod and head shake move with the character's idle
+    vrma.lay_over_idle(adir, f"{idle}.vrma")   # nod, head shake and listening move with the character's idle
 
 
 def part_backgrounds(cfg, name, pack):

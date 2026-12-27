@@ -396,13 +396,14 @@ def write_vrma(path, seconds, loop, pose):
 # A nod or head shake that moves only the head leaves the rest of the body frozen, which looks
 # robotic beside clips made from motion capture. These are laid over the character's own idle
 # clip instead: weight, arms, legs and fingers keep moving, and the chest follows the head a
-# little late. Each is (seconds, t -> {bone: turn added to the idle's}).
+# little late. The listening loop is the whole idle with an attentive head on top. Each is
+# (seconds or None for the idle's own length and pace, (t, length) -> {bone: turn added to the idle's}).
 
 def _dip(t, at, long):
     return 0.5 - 0.5 * math.cos(2 * math.pi * (t - at) / long) if 0 < t - at < long else 0.0
 
 
-def _nod_over(t):
+def _nod_over(t, _):
     d = lambda t: _dip(t, 0.25, 0.5) + 0.7 * _dip(t, 0.77, 0.55)
     e = _dip(t, 0.0, 2.2)
     return {"head": eul(x=0.15 * d(t), y=0.04 * e, z=0.05 * e), "neck": eul(x=0.06 * d(t - 0.03)),
@@ -410,14 +411,21 @@ def _nod_over(t):
             "leftShoulder": eul(z=-0.02 * d(t - 0.1)), "rightShoulder": eul(z=0.02 * d(t - 0.1))}
 
 
-def _shake_over(t):
+def _shake_over(t, _):
     d = lambda t: math.sin(2 * math.pi * (t - 0.2) / 0.75) * _dip(t, 0.2, 1.9) if t > 0.2 else 0.0
     e = _dip(t, 0.0, 2.3)
     return {"head": eul(x=0.05 * e, y=0.32 * d(t)), "neck": eul(y=0.09 * d(t - 0.03)),
             "upperChest": eul(y=0.045 * d(t - 0.1)), "chest": eul(y=0.025 * d(t - 0.14), z=0.015 * e)}
 
 
-OVER_IDLE = {"nod": (2.2, _nod_over), "head_shake": (2.3, _shake_over)}
+def _listen_over(t, long):   # leaning in, head tilted, two small nods and a third by itself
+    d = lambda t: _dip(t, 0.24 * long, 0.6) + 0.6 * _dip(t, 0.24 * long + 0.62, 0.6) + 0.8 * _dip(t, 0.7 * long, 0.75)
+    e = _dip(t, 0.0, long)   # the tilt deepens and eases; it meets itself where the loop closes
+    return {"head": eul(x=0.06 + 0.09 * d(t), y=-0.03, z=0.06 + 0.05 * e), "neck": eul(x=0.04 + 0.04 * d(t - 0.03), z=0.02),
+            "upperChest": eul(x=0.02 + 0.015 * d(t - 0.08)), "spine": eul(x=0.03 + 0.015 * e)}
+
+
+OVER_IDLE = {"nod": (2.2, _nod_over), "head_shake": (2.3, _shake_over), "listening": (None, _listen_over)}
 IDLE_PACE = 1.5   # the idle runs this much faster under them: they are short, and idles drift slowly
 
 
@@ -435,8 +443,10 @@ def write_over(idle, path, seconds, turns):
         flat = struct.unpack_from(f"<{a['count'] * k}f", data, off)
         return [flat[j:j + k] for j in range(0, len(flat), k)]
 
+    pace = IDLE_PACE if seconds else 1.0
+    seconds = seconds or read(g["animations"][0]["samplers"][0]["input"])[-1][0]
     times = [i / FPS for i in range(int(round(seconds * FPS)) + 1)]
-    added = [turns(t) for t in times]
+    added = [turns(t, seconds) for t in times]
     bone = {v["node"]: k for k, v in g["extensions"]["VRMC_vrm_animation"]["humanoid"]["humanBones"].items()}
     blob, views, accessors = bytearray(), [], []
 
@@ -455,7 +465,8 @@ def write_over(idle, path, seconds, turns):
         at, vals = [x[0] for x in read(s["input"])], read(s["output"])
         out, j = [], 0
         for i, t in enumerate(times):
-            u = t * IDLE_PACE % at[-1]
+            u = t * pace
+            u = min(u, at[-1]) if u < at[-1] + 1e-3 else u % at[-1]
             j = next(k for k in range(len(at) - 1) if u <= at[k + 1])
             f = max(0.0, (u - at[j]) / (at[j + 1] - at[j]))
             if turn:
@@ -478,7 +489,7 @@ def write_over(idle, path, seconds, turns):
 
 
 def lay_over_idle(outdir, idle):
-    """Redo the folder's hand-keyed head gestures over its idle clip (a file name)."""
+    """Redo the folder's hand-keyed head gestures and listening loop over its idle clip (a file name)."""
     src = os.path.join(outdir, idle)
     if not os.path.isfile(src):   # a pack whose idles aren't made yet
         src = os.path.join(outdir, "idle.vrma")
