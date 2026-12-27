@@ -392,6 +392,102 @@ def write_vrma(path, seconds, loop, pose):
         f.write(struct.pack("<2I", len(blob), 0x004E4942) + bytes(blob))
 
 
+# ------------------------------------------------------------------ head gestures over the idle
+# A nod or head shake that moves only the head leaves the rest of the body frozen, which looks
+# robotic beside clips made from motion capture. These are laid over the character's own idle
+# clip instead: weight, arms, legs and fingers keep moving, and the chest follows the head a
+# little late. Each is (seconds, t -> {bone: turn added to the idle's}).
+
+def _dip(t, at, long):
+    return 0.5 - 0.5 * math.cos(2 * math.pi * (t - at) / long) if 0 < t - at < long else 0.0
+
+
+def _nod_over(t):
+    d = lambda t: _dip(t, 0.25, 0.5) + 0.7 * _dip(t, 0.77, 0.55)
+    e = _dip(t, 0.0, 2.2)
+    return {"head": eul(x=0.15 * d(t), y=0.04 * e, z=0.05 * e), "neck": eul(x=0.06 * d(t - 0.03)),
+            "upperChest": eul(x=0.03 * d(t - 0.08)), "chest": eul(x=0.02 * d(t - 0.12), z=-0.015 * e),
+            "leftShoulder": eul(z=-0.02 * d(t - 0.1)), "rightShoulder": eul(z=0.02 * d(t - 0.1))}
+
+
+def _shake_over(t):
+    d = lambda t: math.sin(2 * math.pi * (t - 0.2) / 0.75) * _dip(t, 0.2, 1.9) if t > 0.2 else 0.0
+    e = _dip(t, 0.0, 2.3)
+    return {"head": eul(x=0.05 * e, y=0.32 * d(t)), "neck": eul(y=0.09 * d(t - 0.03)),
+            "upperChest": eul(y=0.045 * d(t - 0.1)), "chest": eul(y=0.025 * d(t - 0.14), z=0.015 * e)}
+
+
+OVER_IDLE = {"nod": (2.2, _nod_over), "head_shake": (2.3, _shake_over)}
+IDLE_PACE = 1.5   # the idle runs this much faster under them: they are short, and idles drift slowly
+
+
+def write_over(idle, path, seconds, turns):
+    """Write `turns` added to the start of the looping clip `idle` as a clip of its own."""
+    with open(idle, "rb") as f:
+        b = f.read()
+    n = struct.unpack_from("<I", b, 12)[0]
+    g, data = json.loads(b[20:20 + n]), b[28 + n:]
+
+    def read(i):
+        a = g["accessors"][i]
+        k = {"SCALAR": 1, "VEC3": 3, "VEC4": 4}[a["type"]]
+        off = g["bufferViews"][a["bufferView"]].get("byteOffset", 0) + a.get("byteOffset", 0)
+        flat = struct.unpack_from(f"<{a['count'] * k}f", data, off)
+        return [flat[j:j + k] for j in range(0, len(flat), k)]
+
+    times = [i / FPS for i in range(int(round(seconds * FPS)) + 1)]
+    added = [turns(t) for t in times]
+    bone = {v["node"]: k for k, v in g["extensions"]["VRMC_vrm_animation"]["humanoid"]["humanBones"].items()}
+    blob, views, accessors = bytearray(), [], []
+
+    def add(values, kind):
+        flat = [c for v in values for c in v]
+        views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": 4 * len(flat)})
+        blob.extend(struct.pack(f"<{len(flat)}f", *flat))
+        accessors.append({"bufferView": len(views) - 1, "componentType": 5126, "count": len(values), "type": kind})
+        return len(accessors) - 1
+
+    t_acc = add([(t,) for t in times], "SCALAR")
+    accessors[0].update(min=[times[0]], max=[times[-1]])
+    samplers, channels = [], []
+    for ch in g["animations"][0]["channels"]:
+        s, turn = g["animations"][0]["samplers"][ch["sampler"]], ch["target"]["path"] == "rotation"
+        at, vals = [x[0] for x in read(s["input"])], read(s["output"])
+        out, j = [], 0
+        for i, t in enumerate(times):
+            u = t * IDLE_PACE % at[-1]
+            j = next(k for k in range(len(at) - 1) if u <= at[k + 1])
+            f = max(0.0, (u - at[j]) / (at[j + 1] - at[j]))
+            if turn:
+                q = qmul(slerp(vals[j], vals[j + 1], f), added[i].get(bone.get(ch["target"]["node"]), I))
+                out.append(tuple(-c for c in q) if out and sum(x * y for x, y in zip(q, out[-1])) < 0 else q)
+            else:
+                out.append(tuple(x + (y - x) * f for x, y in zip(vals[j], vals[j + 1])))
+        samplers.append({"input": t_acc, "output": add([qnorm(q) for q in out] if turn else out, "VEC4" if turn else "VEC3"),
+                         "interpolation": "LINEAR"})
+        channels.append({"sampler": len(samplers) - 1, "target": ch["target"]})
+    (g.get("extras") or {}).pop("fitted", None)   # fitclips' note on the idle's own frames
+    g["animations"] = [{"name": os.path.splitext(os.path.basename(path))[0], "channels": channels, "samplers": samplers}]
+    g.update(buffers=[{"byteLength": len(blob)}], bufferViews=views, accessors=accessors)
+    js = json.dumps(g, separators=(",", ":")).encode()
+    js += b" " * (-len(js) % 4)
+    with open(path, "wb") as f:
+        f.write(struct.pack("<3I", 0x46546C67, 2, 28 + len(js) + len(blob)))
+        f.write(struct.pack("<2I", len(js), 0x4E4F534A) + js)
+        f.write(struct.pack("<2I", len(blob), 0x004E4942) + bytes(blob))
+
+
+def lay_over_idle(outdir, idle):
+    """Redo the folder's hand-keyed head gestures over its idle clip (a file name)."""
+    src = os.path.join(outdir, idle)
+    if not os.path.isfile(src):   # a pack whose idles aren't made yet
+        src = os.path.join(outdir, "idle.vrma")
+    for name, (seconds, turns) in OVER_IDLE.items():
+        dst = os.path.join(outdir, f"{name}.vrma")
+        if os.path.isfile(src) and os.path.isfile(dst) and not from_text(outdir, name):
+            write_over(src, dst, seconds, turns)
+
+
 MANIFEST = "openwebui.json"   # in voice-animations/: which clip goes where in Open WebUI
 
 
@@ -421,6 +517,8 @@ def write_manifest(outdir, states, gestures, pack=False):
         m["pack"] = True
     with open(os.path.join(outdir, MANIFEST), "w") as f:
         json.dump(m, f, indent=1, ensure_ascii=False)
+    if "idle" in m["states"]:
+        lay_over_idle(outdir, m["states"]["idle"])
     old = os.path.join(outdir, "gestures.json")   # the format before the manifest
     if os.path.exists(old):
         os.remove(old)
@@ -439,6 +537,7 @@ def make_all(outdir, arms_deg=74.0):
             write_vrma(os.path.join(outdir, f"{name}.vrma"), *fn(arms))
     m = read_manifest(outdir)
     if m and m.get("pack"):
+        lay_over_idle(outdir, m["states"].get("idle", "idle.vrma"))
         return m
     return write_manifest(outdir, {n: n for n in STATES}, [(n, d) for n, (_, d) in GESTURES.items()])
 

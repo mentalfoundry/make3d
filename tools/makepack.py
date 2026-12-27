@@ -337,12 +337,13 @@ def part_animations(cfg, name, only_clips=None):
         vrma.write_vrma(os.path.join(adir, f"{c['id']}.vrma"), *keyed()[c["id"]](math.radians(74)))
         log(f"  -> voice-animations/{c['id']}.vrma (hand-keyed)")
     clips = [c for c in clips if c["prompt"]]
-    if not clips:
-        return
-    batch = os.path.join(adir, ".clips.json")
-    json.dump(clips, open(batch, "w"), indent=1)
-    run("makevrma.py", "--batch", batch, "--out-dir", adir)
-    os.remove(batch)
+    if clips:
+        batch = os.path.join(adir, ".clips.json")
+        json.dump(clips, open(batch, "w"), indent=1)
+        run("makevrma.py", "--batch", batch, "--out-dir", adir)
+        os.remove(batch)
+    idle = next((c["id"] for c in clip_list(cfg) if c["group"] == "idles"), "idle")
+    vrma.lay_over_idle(adir, f"{idle}.vrma")   # nod and head shake move with the character's idle
 
 
 def part_backgrounds(cfg, name, pack):
