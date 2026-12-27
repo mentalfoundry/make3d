@@ -261,9 +261,11 @@ def wave(arms):
 
 
 def nod(arms):
-    def fn(t, base):
-        return {"head": eul(x=0.22 * max(0.0, w(t, 0.8, -0.5))), "neck": eul(x=0.08 * max(0.0, w(t, 0.8, -0.5)))}
-    return gesture(1.8, arms, fn)
+    def fn(t, base):     # two small quick nods, the second smaller; the head and neck only
+        dip = lambda at, long: 0.5 - 0.5 * math.cos(2 * math.pi * (t - at) / long) if 0 < t - at < long else 0.0
+        d = dip(0.2, 0.5) + 0.7 * dip(0.72, 0.5)
+        return {"head": eul(x=0.15 * d), "neck": eul(x=0.05 * d)}
+    return gesture(1.6, arms, fn)
 
 
 def head_shake(arms):

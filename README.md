@@ -900,6 +900,8 @@ VRM 1.0 apps, but only Open WebUI's checks have been run on it.
   A character pack (`makepack`) puts its text-to-motion clips in the same folder: those win
   where the names match and `makevrm` never overwrites them, and the hand-keyed clips fill in
   any state or gesture the pack doesn't have. `openwebui.json` then lists the combined set.
+  A clip in `charpack.yaml` with a hand-keyed clip's id and no prompt uses that one (the nod does:
+  Kimodo's is more of a bow).
 
   The clips are retargeted by bone name, so they work on any VRM. `--arms 65` holds the arms
   further from the body (bulky armour or wide sleeves); `--no-animations` skips them. The

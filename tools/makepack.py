@@ -24,7 +24,7 @@ which clip goes where. The rest goes to out/<name>/pack/ (the zip has both):
 
 Template: templates/charpack.yaml (fields documented there).
 """
-import argparse, json, os, re, shutil, struct, subprocess, sys, time
+import argparse, json, math, os, re, shutil, struct, subprocess, sys, time
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
@@ -102,8 +102,8 @@ def problems(cfg):
             if cid in seen:
                 errs.append(f"animations: id {cid!r} is used twice")
             seen.add(cid)
-            if not (c.get("prompt") or "").strip():
-                errs.append(f"animations.{group}.{cid}: no prompt")
+            if not (c.get("prompt") or "").strip() and cid not in keyed():
+                errs.append(f"animations.{group}.{cid}: no prompt (only {', '.join(keyed())} can do without)")
             if not 0.5 <= float(c.get("seconds", 4)) <= 10:
                 errs.append(f"animations.{group}.{cid}: seconds must be 0.5-10")
             if len(c.get("name", "")) > 60:
@@ -301,12 +301,21 @@ def make_look(lk, base, concept, pack, main_h, force):
         warn = f"  WARNING: {h:.2f} m vs {main_h:.2f} m (Utsuwa warns above 20 %)"
     log(f"  -> looks/{lid}.vrm{warn}")
 
+def keyed():
+    """The hand-keyed clips (tools/vrma.py): a clip in the file with one of these ids and no prompt."""
+    return {**vrma.STATES, **{n: fn for n, (fn, _) in vrma.GESTURES.items()}}
+
+
 def clip_list(cfg):
     a = cfg.get("animations") or {}
     clips = []
     for group, loop in GROUPS:
         for c in a.get(group) or []:
-            clips.append(dict(c, loop=c.get("loop", loop), group=group))
+            c = dict(c, loop=c.get("loop", loop), group=group)
+            if not (c.get("prompt") or "").strip():
+                c["prompt"] = ""
+                c.setdefault("description", vrma.GESTURES.get(c["id"], (None, "Hand-keyed."))[1])
+            clips.append(c)
     return clips
 
 
@@ -321,6 +330,15 @@ def part_animations(cfg, name, only_clips=None):
         log("  no animations in the file"); return
     adir = anim_dir(name)
     os.makedirs(adir, exist_ok=True)
+    for c in [c for c in clips if not c["prompt"]]:
+        old = os.path.join(adir, f"{c['id']}.json")       # (says the clip there was made from text)
+        if os.path.exists(old):
+            os.remove(old)
+        vrma.write_vrma(os.path.join(adir, f"{c['id']}.vrma"), *keyed()[c["id"]](math.radians(74)))
+        log(f"  -> voice-animations/{c['id']}.vrma (hand-keyed)")
+    clips = [c for c in clips if c["prompt"]]
+    if not clips:
+        return
     batch = os.path.join(adir, ".clips.json")
     json.dump(clips, open(batch, "w"), indent=1)
     run("makevrma.py", "--batch", batch, "--out-dir", adir)

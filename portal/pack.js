@@ -137,7 +137,7 @@ async function packPage(arg) {
       </div>
         <div class="card stack pack-anims"><div class="row spread"><h3 style="margin:0">Animations</h3><span class="small muted">${clips.filter(c => has(`voice-animations/${c.id}.vrma`)).length} of ${clips.length} made</span></div>
           <div class="pack-anim-list">${ANIM_GROUPS.filter(([g]) => clips.some(c => c.group === g)).map(([g, label]) => `<h4>${esc(label)}</h4>${clips.filter(c => c.group === g).map(c => { const f = `voice-animations/${c.id}.vrma`, made = has(f);
-            return `<div class="pack-anim" data-clip="${esc(c.id)}" title="${esc(c.prompt + (c.description ? "\n" + c.description : ""))}">
+            return `<div class="pack-anim" data-clip="${esc(c.id)}" title="${esc((c.prompt || "Hand-keyed") + (c.description ? "\n" + c.description : ""))}">
               ${made ? `<button class="small pa-play" data-play="${esc(c.id)}" type="button">▶ ${esc(c.name || c.id)}</button>` : `<span class="small pa-name">${esc(c.name || c.id)} <span class="muted">· not made</span></span>`}
               <span class="small muted pa-len">${esc(c.seconds ?? 4)} s</span>
               <button class="ghost small" data-take="${esc(c.id)}" type="button" title="Make it again with a new random seed"${busy ? " disabled" : ""}>${made ? "Another take" : "Make"}</button>

@@ -104,9 +104,9 @@ animations:
       prompt: "a person raises both fists in the air in celebration"
     - id: nod
       name: Nod
-      description: "Nods in agreement."
-      seconds: 2
-      prompt: "a person nods the head twice"
+      description: "Nods in agreement."      # no prompt: the hand-keyed clip, two small nods (Kimodo
+                                             # bows). Works for: idle, listening, speaking, wave, nod,
+                                             # head_shake, shrug, think, bow, clap
     # optional per clip: seed (different take), keep_root: true (keeps walking/travel)
 
 backgrounds:                      # makeimage (Flux); PNG

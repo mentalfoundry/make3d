@@ -945,6 +945,114 @@ def let_out(V, me, cur, use, bvh, clear=0.004):
     return V, int((np.linalg.norm(V - start, axis=1) > 0.001).sum())
 
 
+def draw_in(V, cur, bvh, room=0.014):
+    """A sleeveless top drawn in to the chest and back, from the waist up: made for a thicker or a
+    stooping figure it stands off them, a hump behind the neck. Straight forward or back, by
+    height and width, all layers alike."""
+    z_of = lambda b: (rig.matrix_world @ rig.data.bones[b].head_local).z
+    z0, z1, zn = z_of("Spine"), z_of("Spine2"), z_of("Neck")
+    wide = abs((rig.matrix_world @ rig.data.bones["LeftArm"].head_local).x)
+    DX, DZ = 0.02, 0.02
+    zs, xs = np.arange(z0, V[:, 2].max() + 2 * DZ, DZ), np.arange(-wide - DX, wide + 2 * DX, DX)
+    skin = {}
+    for s in (-1, 1):       # how far the body reaches, in front and behind
+        Y = np.full((len(zs), len(xs)), np.nan)
+        for i, z in enumerate(zs):
+            for j, x in enumerate(xs):
+                hit = bvh.ray_cast(Vector((x, s * 1.0, min(z, zn - 0.02))), Vector((0, -s, 0)), 2.0)
+                if hit[0] is not None:
+                    Y[i, j] = s * hit[0].y
+        for i in range(1, len(zs)):      # (over the shoulders: as just below)
+            Y[i] = np.where(np.isnan(Y[i]), Y[i - 1], Y[i])
+        skin[s] = Y
+    mid = (skin[1] - skin[-1]) / 2
+    fz, fx = (V[:, 2] - z0) / DZ, (V[:, 0] - xs[0]) / DX
+    inside = (fz > 0) & (fz < len(zs) - 1) & (fx > 0) & (fx < len(xs) - 1)
+    zi, xi = np.clip(np.round(fz).astype(int), 0, len(zs) - 1), np.clip(np.round(fx).astype(int), 0, len(xs) - 1)
+    m_ = np.nan_to_num(mid[zi, xi])
+    out, most = V.copy(), 0.0
+    for s in (-1, 1):
+        on = inside & (s * (V[:, 1] - m_) > 0.02)
+        near = np.full(mid.shape, np.inf)
+        np.minimum.at(near, (zi[on], xi[on]), s * V[on, 1])
+        ok = np.isfinite(near) & ~np.isnan(skin[s])
+        if not ok.any():
+            continue
+        G = np.where(ok, np.clip(np.where(ok, near, 0) - np.nan_to_num(skin[s]) - room, 0, 0.16), 0)
+        W = ok.astype(float)
+        for _ in range(8):
+            for ax in (0, 1):
+                pad = lambda A: np.pad(A, [(1, 1) if k == ax else (0, 0) for k in (0, 1)], "edge")
+                sm = lambda A: (np.take(pad(A), range(0, A.shape[ax]), ax) + 2 * A + np.take(pad(A), range(2, A.shape[ax] + 2), ax)) / 4
+                G, W = sm(G * W) / np.maximum(sm(W), 1e-9), np.minimum(sm(W) * 2, 1)
+        a, b = np.clip(fz, 0, len(zs) - 1.001), np.clip(fx, 0, len(xs) - 1.001)
+        i, j = a.astype(int), b.astype(int)
+        a, b = a - i, b - j
+        g = (G[i, j] * (1 - b) + G[i, j + 1] * b) * (1 - a) + (G[i + 1, j] * (1 - b) + G[i + 1, j + 1] * b) * a
+        g = g * smoothstep(z0, z1, V[:, 2]) * smoothstep(0.0, 0.06, s * (V[:, 1] - m_)) * smoothstep(wide + 0.02, wide - 0.02, np.abs(V[:, 0]))
+        g = np.where(inside, g, 0)
+        out[:, 1] -= s * g
+        most = max(most, g.max())
+    log(f"outfit: the top drawn in to the chest and back, by up to {most * 100:.1f} cm")
+    return out
+
+
+def move_with_skin(t_mesh, cur, bvh, polys):
+    """A sleeveless top's shoulders take the weights of the skin right under them: hung on the
+    spine alone, the chest and shoulders come through them when the arms move."""
+    me = t_mesh.data
+    V = np.array([(t_mesh.matrix_world @ v.co)[:] for v in me.vertices])
+    names = [b.name for b in rig.data.bones]
+    col = {n: i for i, n in enumerate(names)}
+    say = {"Head": "Spine2", "Neck": "Spine2"}       # (a collar stays put when the head turns)
+
+    def table(o):
+        W, gn = np.zeros((len(o.data.vertices), len(names))), {g.index: g.name for g in o.vertex_groups}
+        for v in o.data.vertices:
+            for g in v.groups:
+                n = gn.get(g.group)
+                if n in col:
+                    W[v.index, col[n]] += g.weight
+        return W / np.maximum(W.sum(1), 1e-9)[:, None]
+    S, W = table(body), table(t_mesh)
+    for a_, b_ in say.items():
+        if a_ in col and b_ in col:
+            S[:, col[b_]] += S[:, col[a_]]
+            S[:, col[a_]] = 0
+    z1 = (rig.matrix_world @ rig.data.bones["Spine2"].head_local).z
+    fore = [i for n, i in col.items() if "ForeArm" in n or "Hand" in n]
+    k = smoothstep(z1 - 0.10, z1 + 0.02, V[:, 2]) * (W[:, fore].sum(1) < 0.1)
+    T = W.copy()
+    for i in np.where(k > 0)[0]:
+        loc, _, f, d = bvh.find_nearest(Vector(V[i]))
+        if loc is None:
+            continue
+        q = polys[f]
+        w = 1 / np.maximum(np.linalg.norm(cur[q] - np.array(loc), axis=1), 1e-4)
+        T[i] = w @ S[q] / w.sum()
+        k[i] *= np.clip((0.10 - d) / 0.05, 0, 1)
+    E = np.array([e.vertices[:] for e in me.edges])
+    deg = np.maximum(np.bincount(E.ravel(), minlength=len(V)), 1)[:, None]
+    N = W * (1 - k)[:, None] + T * k[:, None]
+    for _ in range(6):
+        A = np.zeros_like(N)
+        np.add.at(A, E[:, 0], N[E[:, 1]])
+        np.add.at(A, E[:, 1], N[E[:, 0]])
+        N = np.where(k[:, None] > 0, (N + A / deg) / 2, N)
+    ids = np.where(k > 0)[0]
+    for n, c in col.items():
+        g = t_mesh.vertex_groups.get(n)
+        if g is None and N[ids, c].max(initial=0) > 1e-3:
+            g = t_mesh.vertex_groups.new(name=n)
+        if g is not None:
+            for i in ids:
+                if N[i, c] > 1e-3:
+                    g.add([int(i)], float(N[i, c]), "REPLACE")
+                elif W[i, c] > 0:
+                    g.remove([int(i)])
+    log(f"outfit: {len(ids):,} vertices of the top move with the skin under them")
+
+
 def off_arms(t_mesh, t_rig, lab):
     """TRELLIS's rig hangs whatever is beside an arm on it (a pouch by the hand, a vest's side):
     in a T-pose that is torn off the clothes. When the arms are bare, no cloth but what goes
@@ -1562,6 +1670,7 @@ def fit_outfit(path):
     V2 = acc / wsum[:, None]
     # clothes hang from the shoulders: a figure with high shoulders leaves them floating above
     # the template's, so what's above the chest is lowered onto them
+    on_shoulders = False
     sb_ = {n: rig.data.bones.get(n) for n in ("Spine2", "LeftArm", "RightArm")}
     if all(sb_.values()):
         z0_ = (rig.matrix_world @ sb_["Spine2"].head_local).z - 0.05
@@ -1581,6 +1690,7 @@ def fit_outfit(path):
                         tops.append((b_[0].z + 0.012 - z0_) / (c_[0].z - z0_))
         log(f"outfit: cloth on the shoulders at {len(tops)} of {tries} spots" + (f", x{np.median(tops):.2f}" if tops else ""))
         tops = tops if len(tops) > 0.4 * tries else []
+        on_shoulders = bool(tops) and not sleeves
         s_ = float(np.median(tops)) if tops else 1.0
         if 0.5 < s_ < 0.95:
             up_ = np.clip((V2[:, 2] - z0_) / 0.05, 0, 1) * np.maximum(V2[:, 2] - z0_, 0)
@@ -1740,6 +1850,7 @@ def fit_outfit(path):
     bvh = BVHTree.FromPolygons([Vector(c) for c in cur], bpolys)
     P = me.polygons
     cen = np.array([V2[list(p.vertices)].mean(0) for p in P])
+    P_verts = [p.vertices[:] for p in P]     # (the faces before any are deleted)
     dist = np.zeros(nP)
     for i, c in enumerate(cen):
         loc, nrm, _, d = bvh.find_nearest(Vector(c))
@@ -2037,11 +2148,14 @@ def fit_outfit(path):
         gi_ = {g.index for g in body.vertex_groups if g.name in (side + "Foot", side + "ToeBase")}
         foot_v |= np.array([sum(x.weight for x in v.groups if x.group in gi_) > 0.5 for v in body.data.vertices])
     if foot_v.any():
-        bvh = BVHTree.FromPolygons([Vector(c) for c in cur], [q for q in bpolys if not foot_v[q].any()])
+        bpolys = [q for q in bpolys if not foot_v[q].any()]
+        bvh = BVHTree.FromPolygons([Vector(c) for c in cur], bpolys)
     hidden_f = np.zeros(len(cur), bool)
     if feet_hidden:
         gi_ = {g.index for g in body.vertex_groups if g.name.endswith(("Foot", "ToeBase"))}
         hidden_f = np.array([sum(x.weight for x in v.groups if x.group in gi_) > 0.05 for v in body.data.vertices])
+    if on_shoulders:
+        V3 = draw_in(V3, cur, bvh)
     V3, pushed = let_out(V3, me, cur, skin_v & ~foot_v & ~hidden_f, bvh)
     if skirt and hem < hfl + 0.15 and not feet_hidden:   # a hem pooled on the floor lies over the feet, not under them
         sk = np.zeros(len(V3), np.int32)
@@ -2128,6 +2242,12 @@ def fit_outfit(path):
         adj[a_].append(b_)
         adj[b_].append(a_)
     open_v = skin_v & ~covered
+    outer = np.where(seen_out & ~is_hair & ~is_head)[0]
+    own_bvh = BVHTree.FromPolygons([Vector(c) for c in V2], [P_verts[i] for i in outer])
+
+    def bare_there(comp):     # TRELLIS's figure shows skin there too (a belly in an open vest)
+        hits = [own_bvh.find_nearest(Vector(cur[i]), 0.12)[2] for i in comp]
+        return len(comp) >= 12 and np.mean([h is not None and bool(is_skin[outer[h]]) for h in hits]) > 0.5
     seen_v = np.zeros(len(cur), bool)
     nskin = max(1, int(skin_v.sum()))
     for i in np.where(open_v)[0]:
@@ -2148,7 +2268,7 @@ def fit_outfit(path):
             # TRELLIS trousers, faces three)
             nh = bn[comp][:, :2]
             sides = sum(((nh @ np.array(d_)) > 0.7).sum() >= 3 for d_ in ((1, 0), (-1, 0), (0, 1), (0, -1)))
-            if sides < 4:
+            if sides < 4 and not bare_there(comp):
                 covered[comp] = True
             elif os.environ.get("HB_DEBUG"):
                 log(f"band kept: {len(comp)} vertices, z {cur[comp, 2].min():.2f}-{cur[comp, 2].max():.2f}, sides {sides}")
@@ -2266,6 +2386,8 @@ def fit_outfit(path):
             bm.to_mesh(me)
             bm.free()
             log(f"outfit: removed {len(web):,} faces of armpit webbing, {len(drop):,} of loose bits")
+    if on_shoulders:
+        move_with_skin(t_mesh, cur, bvh, bpolys)
     arm = t_mesh.modifiers.new("Armature", "ARMATURE")
     arm.object = rig
     t_mesh.parent = rig
