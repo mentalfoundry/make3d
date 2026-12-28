@@ -173,6 +173,7 @@ artists start them, from a template body, here MakeHuman's (the MPFB add-on, ins
 make3d "a woman in her 30s with short red hair, jeans and a green jacket" --body human
 make3d --image my-concept.png --name ana --body human
 make3d --rebuild --name ana --body human     # after editing out/ana/human-spec.json
+make3d --image my-concept.png --name ana --body human --side profile.jpg    # and a side photo for the profile
 make3d --image my-concept.png --name ana --body human --outfit generated   # the picture's own clothes
 make3d --image my-concept.png --name ana --body human --outfit generated --hair generated   # and hair (experimental)
 ```
@@ -183,7 +184,12 @@ make3d --image my-concept.png --name ana --body human --outfit generated --hair 
    100 pixels. All of it lands in `human-spec.json`, which you can edit.
 2. **The body.** MakeHuman's sliders set the body; about 50 face sliders (head shape, eyes,
    nose, mouth, chin, cheeks, brows) are solved so the model's face landmarks match the
-   portrait's (typically to about 1-1.5 mm).
+   portrait's (typically to about 1-1.5 mm). A front view can't tell how far the nose, lips,
+   chin and brow stand out, so without more those stay the template's. With a photo of the head
+   from the side (`--side`, `model.side` in a pack), `face_profile.py` traces its outline, works
+   out how the head is tilted and turned in it (from the eye and the ear, so a raised chin isn't
+   taken for a jutting one) and solves about 20 depth sliders for the same profile, holding the
+   front view still. Grown hair is swept back to where it begins in the photo.
 3. **The face.** The front of the face gets its own 2048px texture painted from the portrait
    (warped landmark by landmark, its colour eased into the body's skin at the edges); the rest
    of the skin takes the portrait's tone.
@@ -1197,6 +1203,7 @@ If the service should keep running while you're logged out, run
 | `makevrm.py` | system Python | Rigged model → Open WebUI voice avatar (the `makevrm` command) |
 | `vrm_export.py` | Blender | T-pose rest, feet on the floor, face expressions, VRM 1.0 humanoid, check render |
 | `human_spec.py` | venv | `--body human`: concept → `human-spec.json` (vision model, measured colours, face portrait) |
+| `face_profile.py` | venv, Blender | `--side`: side photo → outline, head tilt, depth sliders, the hair's edge |
 | `human_build.py` | Blender + MPFB | `--body human`: spec → template human (body, face fit and paint, hair, clothes, face shapes, T-pose) |
 | `human_hair.py` | Blender | Grown hair for `human_build.py`: strands, waves, colours and parting from the portrait |
 | `human_vrm.py` | Blender | Template human → VRM (ARKit/viseme expressions, lookAt) |

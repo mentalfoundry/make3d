@@ -269,6 +269,7 @@ function settingsForm(name, info, arg, busy) {
       <span data-msrc="prompt">${inp("model.style", "Style (optional)")}</span>
       <span data-msrc="existing">${inp("model.name", "Character", { options: info.rigged.map(n => [n, n]) })}</span>
       <span data-msrc="art" class="full">${inp("model.image", "Picture", { file: "art", full: true, help: "One character, whole body, plain background works best" })}</span>
+      <span data-msrc="prompt art" class="full">${inp("model.side", "Side photo of the head (template humans, optional)", { file: "side", full: true, help: "Shapes the profile and where the hair falls. Face seen from the side, hair off the face; a tilted head is fine" })}</span>
       <span data-msrc="prompt" class="full">${inp("model.prompt", "What they look like", { area: true })}</span>
       ${inp("expressions.enabled", "Face expressions (blink, moods, mouth shapes)", { check: true })}
     </div>

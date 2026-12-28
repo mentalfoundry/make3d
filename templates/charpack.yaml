@@ -46,6 +46,8 @@ model:
   build: a-pose-female            # pose template: a-pose-male/female/stocky, t-pose-male/female
   style: ""                       # optional: anime, realistic, cartoon, painted, or describe one
   image: ""                       # for source: art (path, or a file next to this file, like voice)
+  side: ""                        # human bodies, optional: a photo of the head from the side (same as
+                                  # image: path or file name); the profile and hairline follow it
   name: ""                        # for source: existing (defaults to character name)
   seed: null
 

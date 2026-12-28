@@ -152,8 +152,9 @@ def under_strands(V, eye, ear_y, top):
 
 
 def grow(V, polys, skin_polys, scalp_mask, normals, eye, ear_y, chin, top, axis, length="long", style="wavy",
-         part=0.0, forward=True, seed=1):
-    """Returns verts, faces, uvs (per vertex), normals, cap (vertex count of the scalp's own layer)."""
+         part=0.0, forward=True, seed=1, edge=None):
+    """Returns verts, faces, uvs (per vertex), normals, cap (vertex count of the scalp's own layer).
+    edge: where the hair begins on the side of the face, (z, y) from the ear up, seen in a side picture."""
     rng = np.random.default_rng(seed)
     from mathutils.bvhtree import BVHTree
     solid = BVHTree.FromPolygons([Vector(p) for p in V], polys)
@@ -222,9 +223,18 @@ def grow(V, polys, skin_polys, scalp_mask, normals, eye, ear_y, chin, top, axis,
                 p = loc + n * off
         return p, n, max(s, 0.0)
 
-    def face_guard(p, s):
-        """Out of the face: outside the cheeks, between the hairline and the chin."""
+    def face_guard(p, s, soft=0.0):
+        """Out of the face: outside the cheeks, between the hairline and the chin; swept back
+        behind the edge, where a side picture gives one, coming forward again below the ear."""
         arch = eye[2] + 0.70 * (top - eye[2])
+        if edge is not None and chin - 0.05 < p[2] < edge[0][-1]:
+            back = np.interp(p[2], edge[0], edge[1]) + soft
+            back -= 0.12 * smooth(edge[0][0], chin - 0.05, p[2])
+            back = min(back, ear_y + 0.02) - 0.03 * smooth(edge[0][-1] - 0.02, edge[0][-1], p[2])
+            if p[1] < back:
+                p = p.copy()
+                p[1] = back
+                p[0] = s * max(s * p[0], 0.055)
         if p[1] < ear_y - 0.035 and chin - 0.03 < p[2] < arch:
             u = np.clip((arch - p[2]) / (0.62 * (top - eye[2])), 0, 1)       # a round opening
             lim = half * (0.84 * math.sqrt(u * (2 - u)) + 0.08 * smooth(eye[2] + 0.03, eye[2] - 0.04, p[2]))
@@ -243,6 +253,7 @@ def grow(V, polys, skin_polys, scalp_mask, normals, eye, ear_y, chin, top, axis,
         z_end = chin - (down_f if fr else down_b) * len_scale
         p, d, s = r.copy(), None, 0.0
         P, ST = [r + 0.0], 0.013
+        soft = 0.012 * rng.random() if edge is not None else 0.0
         for _ in range(90):
             q, n, dist = clear(p, 0.0)
             n = n if n is not None else np.array((side, 0, 0))
@@ -267,7 +278,7 @@ def grow(V, polys, skin_polys, scalp_mask, normals, eye, ear_y, chin, top, axis,
             p = p + d * ST
             s += ST
             o = 0.002 + (off - 0.002) * smooth(0.0, 0.12, s)
-            p = face_guard(p, side)
+            p = face_guard(p, side, soft)
             p, _, _ = clear(p, o)
             P.append(p)
             if p[2] < z_end or s > 1.0:
@@ -275,7 +286,7 @@ def grow(V, polys, skin_polys, scalp_mask, normals, eye, ear_y, chin, top, axis,
         P = np.array(P)
         for _ in range(3):      # ease the kinks
             P[1:-1] = (P[:-2] + 2 * P[1:-1] + P[2:]) / 4
-        return P, fr, side
+        return P, fr, side, soft
 
     #         count, offset, width, columns, where the roots are
     near = lambda w: (lambda C: (np.abs(C[:, 0] - part) < w))
@@ -291,9 +302,9 @@ def grow(V, polys, skin_polys, scalp_mask, normals, eye, ear_y, chin, top, axis,
     for count, off, width, cs, ok in layers:
         for r in roots(count, ok):
             o = off * rng.uniform(0.8, 1.2)
-            P, fr, side = trace(r, o, rng.uniform(0.82, 1.08))
+            P, fr, side, soft = trace(r, o, rng.uniform(0.82, 1.08))
             if len(P) > 6:
-                strands.append([P, fr, side, o, width * rng.uniform(0.8, 1.2), int(rng.choice(cs))])
+                strands.append([P, fr, side, o, width * rng.uniform(0.8, 1.2), int(rng.choice(cs)), soft])
     # waves, in locks: neighbours share their rhythm and draw together towards the tips
     lock = {}
     for i, (P, fr, side, *_ ) in enumerate(strands):
@@ -311,7 +322,7 @@ def grow(V, polys, skin_polys, scalp_mask, normals, eye, ear_y, chin, top, axis,
         for i in ids:
             mean[i] = (zs, m)
     verts, faces, uvs, norms = [], [], [], []
-    for i, (P, fr, side, off, width, col) in enumerate(strands):
+    for i, (P, fr, side, off, width, col, soft) in enumerate(strands):
         seg = np.r_[0, np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))]
         k = max(5, int(seg[-1] / 0.016))
         s = np.linspace(0, seg[-1], k)
@@ -340,7 +351,7 @@ def grow(V, polys, skin_polys, scalp_mask, normals, eye, ear_y, chin, top, axis,
         w_ = 2 * math.pi * s / (wavelen * rng.uniform(0.94, 1.06)) + phase[i]
         P = P + B * (a * np.sin(w_))[:, None] + N * (a * 0.6 * (1 + np.cos(w_)))[:, None]
         for j in range(1, k):
-            P[j] = clear(face_guard(P[j], side), 0.002 + (off - 0.002) * smooth(0.0, 0.12, s[j]))[0]
+            P[j] = clear(face_guard(P[j], side, soft), 0.002 + (off - 0.002) * smooth(0.0, 0.12, s[j]))[0]
         for _ in range(3):
             P[1:-1] = (P[:-2] + 2 * P[1:-1] + P[2:]) / 4
         T = np.gradient(P, axis=0)

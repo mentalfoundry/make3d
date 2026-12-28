@@ -405,6 +405,9 @@ def candidate_targets():
     return vars_
 
 
+FRONT_FIT = {}      # what fit_face learned, for fit_profile: landmark -> point on the mesh
+
+
 def fit_face(concept):
     cx, cz, size = head_box()
     rpath = os.path.join(OUT, f".{NAME}-fit.png")
@@ -461,6 +464,7 @@ def fit_face(concept):
 
     basis = np.array([v.co[:] for v in body.data.vertices])
     M0 = lm_pos(cur)
+    FRONT_FIT.update(ok=ok, tri=tri, basis=basis)
     # concept landmarks (picture y down) -> aligned to the model by a similarity (Umeyama).
     # The sliders move left and right together, so the fit averages the two sides itself.
     C = np.stack([lc[ok, 0], -lc[ok, 1]], 1)
@@ -535,6 +539,67 @@ def fit_face(concept):
     log(f"face fitted to the concept: {len(values)} sliders, landmark error "
         f"{before * 1000:.1f} -> {after * 1000:.1f} mm")
     return values
+
+
+# the sliders a side view can judge, that the front fit leaves alone or only half sees
+SIDE_SLIDERS = ("nose-scale-depth", "nose-trans-forward", "nose-hump", "nose-greek", "nose-curve", "nose-point-up",
+                "nose-base-up", "nose-volume", "nose-compression", "nose-septumangle",
+                "mouth-scale-depth", "mouth-trans-forward", "mouth-lowerlip-volume", "mouth-upperlip-volume",
+                "mouth-philtrum-volume", "chin-prominent", "chin-prognathism", "chin-height", "chin-jaw-drop",
+                "forehead-trans-forward", "forehead-nubian", "eyebrows-trans-forward", "head-scale-depth")
+
+
+def fit_profile(side):
+    """Give the face the outline of the side picture (face_profile.py), keeping its front view."""
+    import face_profile
+    jpath = os.path.join(OUT, f".{NAME}-side.json")
+    r = subprocess.run([VENV_PY, os.path.join(TOOLS, "face_profile.py"), side, jpath]
+                       + (["--debug", os.path.join(OUT, "side-debug.png")] if os.environ.get("HB_DEBUG") else []),
+                       capture_output=True, text=True, timeout=600)
+    try:
+        pic = json.load(open(jpath))
+        os.remove(jpath)
+    except (OSError, ValueError):
+        pic = {"ok": False, "error": r.stderr[-300:]}
+    if not pic.get("ok") or not FRONT_FIT:
+        log(f"side fit skipped: {pic.get('error') or 'no front fit to go with it'}")
+        return None
+    cur, basis = world_verts(body), FRONT_FIT["basis"]
+    skin = np.zeros(len(cur), bool)
+    skin[body_only_vertices()] = True
+    cx, cz, size = head_box()
+    near = skin & (cur[:, 2] > cz - size * 0.62)
+    polys = [list(p.vertices) for p in body.data.polygons if all(near[i] for i in p.vertices)]
+    tdir = LocationService.get_mpfb_data("targets")
+    vars_, D = [], []
+    for n in SIDE_SLIDERS:
+        group = n.split("-")[0]
+        have = lambda t: os.path.exists(os.path.join(tdir, group, t + ".target.gz"))
+        pair = next(((n + a_ if a_ else n, b_) for a_, b_ in (("-incr", n + "-decr"), ("-convex", n + "-concave"),
+                                                             ("", n.replace("-forward", "-backward")), ("", n.replace("-up", "-down")),
+                                                             ("-uncompress", n + "-compress"))
+                     if have(n + a_) and b_ != n and have(b_)), None)
+        if not pair:
+            log(f"side fit: no slider {n}")
+            continue
+        for t in pair:
+            k = TargetService.load_target(body, TargetService.target_full_path(t), weight=0.0, name="fit-tmp")
+            co = np.zeros(len(basis) * 3)
+            k.data.foreach_get("co", co)
+            D.append((co.reshape(-1, 3) - basis) * body.matrix_world.to_scale()[0])
+            body.shape_key_remove(k)
+            vars_.append(t)
+    rot = np.array(body.matrix_world)[:3, :3] / body.matrix_world.to_scale()[0]
+    D = np.array(D) @ rot.T
+    data = dict(V=cur, polys=polys, D=D, names=vars_, front=(FRONT_FIT["ok"], FRONT_FIT["tri"]), pic=pic)
+    if os.environ.get("HB_DEBUG"):
+        import pickle
+        pickle.dump(data, open(os.path.join(OUT, "side-debug.pkl"), "wb"))
+    res = face_profile.solve(**data)
+    for t, v in res["values"].items():
+        TargetService.load_target(body, TargetService.target_full_path(t), weight=v, name="side-" + t)
+    log(res["text"])
+    return res
 
 
 def smoothstep(e0, e1, x):
@@ -687,7 +752,7 @@ def paint_face(concept):
     return skin_img, face_img
 
 
-face_values = {}
+face_values, SIDE_FIT = {}, None
 SKIN_IMG = FACE_IMG = None
 # the face is fitted to, and painted from, the face portrait when there is one
 concept = SPEC.get("face") if SPEC.get("face") and os.path.exists(SPEC["face"]) else SPEC.get("concept")
@@ -699,6 +764,8 @@ if SPEC.get("fit_face", True) and not a.no_fit and concept and os.path.exists(co
         o.hide_render = True
     try:
         face_values = fit_face(concept)
+        if SPEC.get("side") and os.path.exists(SPEC["side"]):
+            SIDE_FIT = fit_profile(SPEC["side"])
     finally:
         for m, v, r in masks:
             m.show_viewport, m.show_render = v, r
@@ -2694,6 +2761,23 @@ def hang_hair(hair):
         + (f"3 chains of {HAIR_LINKS} bones " if links else "") + f"down to {low:.2f} m")
 
 
+def hair_edge(eye, ear_y, top):
+    """(z, y) of the hair's front edge on the side of the face, from the side picture, or None."""
+    H = np.array((SIDE_FIT or {}).get("hair") or np.zeros((0, 2)))
+    if len(H) < 12:
+        return None
+    H = H[(H[:, 1] > eye[2] - 0.07) & (H[:, 1] < eye[2] + 0.75 * (top - eye[2])) & (H[:, 0] < ear_y + 0.03)]
+    if len(H) < 12 or np.ptp(H[:, 1]) < 0.05:
+        log("side picture: its hair edge is too short to use")
+        return None
+    zs = np.arange(H[:, 1].min(), H[:, 1].max(), 0.006)
+    ys = np.array([np.median(H[np.argsort(np.abs(H[:, 1] - z))[:7], 0]) for z in zs])
+    ys = np.convolve(np.pad(ys, 2, "edge"), np.ones(5) / 5, "valid")
+    log(f"hair swept back to its edge in the side picture: {(ys - eye[1])[0] * 100:.1f} cm behind the eyes at the ear, "
+        f"{(ys - eye[1])[-1] * 100:.1f} cm at the temple")
+    return zs, ys
+
+
 def grow_hair():
     """The hair of human_hair.py on this head: parted where the portrait's is, in its colours,
     over the body and the clothes."""
@@ -2738,7 +2822,7 @@ def grow_hair():
     axis = lambda z: (np.interp(z, ax[:, 2], ax[:, 0]), np.interp(z, ax[:, 2], ax[:, 1]))
     V, faces, uv, nn, cap = human_hair.grow(
         A, polys, skin_polys, mask, np.vstack([N, np.zeros((len(A) - len(N), 3))]), eye, ear_y, chin, top, axis,
-        HAIR_READ["length"], HAIR_READ["style"], part=part_x)
+        HAIR_READ["length"], HAIR_READ["style"], part=part_x, edge=hair_edge(eye, ear_y, top))
     me = bpy.data.meshes.new("hair")          # (checkavatar.kind_of knows it by this name)
     me.from_pydata([tuple(v) for v in V], [], faces)
     me.update()

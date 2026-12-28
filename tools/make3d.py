@@ -162,6 +162,8 @@ def main():
                     help="--body human: library: the nearest of MakeHuman's ten haircuts (default). generated "
                          "(experimental): the concept's own hair from TRELLIS (runs it if --outfit isn't generated "
                          "too); works for short, stiff styles, long hair often ends up patchy")
+    ap.add_argument("--side", help="--body human: a photo of the head from the side (either way; the tilt is taken "
+                                   "out): the profile and where the hair falls are fitted to it")
     ap.add_argument("--rebuild", action="store_true",
                     help="--body human: build again from the existing human-spec.json (after editing it)")
     ap.add_argument("--no-facepaint", action="store_true",
@@ -170,6 +172,12 @@ def main():
     human = a.body == "human"
     if human and (a.prop or a.raw):
         ap.error("--body human makes people: not with --prop or --raw")
+    if a.side:
+        a.side = os.path.abspath(os.path.expanduser(a.side))
+        if not human:
+            ap.error("--side goes with --body human")
+        if not os.path.isfile(a.side):
+            ap.error(f"--side {a.side}: no such file")
     if not a.description and not a.image and not a.raw and not (human and a.rebuild and a.name):
         ap.error("give a description, --image or --raw")
     p = PRESETS.get(a.preset, {})
@@ -315,6 +323,15 @@ def make_human(a, name, out, t0, concept, phase):
         print("  " + r.stdout.strip().splitlines()[-1])
     elif not os.path.isfile(spec):
         sys.exit(f"no {spec} to rebuild from")
+    if a.side:
+        import json as _json
+        import shutil as _shutil
+        kept = os.path.join(out, "side" + os.path.splitext(a.side)[1].lower())     # its own copy, for rebuilds
+        if a.side != kept:
+            _shutil.copyfile(a.side, kept)
+        sp = _json.load(open(spec))
+        sp["side"] = kept
+        _json.dump(sp, open(spec, "w"), indent=2)
     tdir = os.path.join(out, "trellis")
     tblend = os.path.join(tdir, f"{name}.blend")
     if "generated" in (a.outfit, a.hair):

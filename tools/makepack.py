@@ -184,6 +184,11 @@ def part_model(cfg, name, force):
         args += ["--seed", m["seed"]]
     if m.get("body") == "human":   # a template human: make3d --body human (from art: its --image)
         args += ["--body", "human", "--outfit", m.get("outfit") or "library"]
+        if (m.get("side") or "").strip():
+            side = os.path.expanduser(m["side"])
+            if not os.path.isfile(side):
+                sys.exit(f"model.side {side!r} isn't a file")
+            args += ["--side", side]
         if src == "art":
             img = os.path.expanduser(m.get("image") or "")
             if not os.path.isfile(img):
@@ -529,7 +534,7 @@ def main():
     path, cfg = load(a.pack)
     check(cfg)
     # files picked in the portal are stored next to charpack.yaml, by name
-    for sect, key in (("voice", "reference_wav"), ("model", "image")):
+    for sect, key in (("voice", "reference_wav"), ("model", "image"), ("model", "side")):
         v = (cfg.get(sect) or {}).get(key) or ""
         if v and not os.path.isabs(os.path.expanduser(v)):
             cfg[sect][key] = os.path.join(os.path.dirname(os.path.abspath(path)), v)
