@@ -382,6 +382,7 @@ const pages = {
         F.sel("outfit", "Clothes", [["library", "From the library: the nearest match (fast)"],
                                      ["generated", "The picture's own clothes: built by TRELLIS and fitted over the body (about 15 min more)"]],
           { help: "Template humans only. The library has about a dozen outfits; the picture's own clothes look like the concept" }),
+        F.file("front", "Front photo of the face (optional)", { help: "Template humans only. A real photo looking at the camera, brows and eyes clear, mouth closed: the face is fitted to it and painted from it" }),
         F.file("side", "Side photo of the head (optional)", { help: "Template humans only. Shapes the profile and where the hair falls. Hair off the face works best; a tilted head is fine" }),
         ...await styleFields(true),
         F.sel("concepts", "Pose redraw", [["auto", "Draw 3, use the best one automatically"], ["pick3", "Draw 3, I pick one, then build"],
@@ -406,6 +407,7 @@ const pages = {
       for (const k of ["pose", "template", "hint", "options", "stop", "face", "style", "hands", "concepts"]) { const el = form.elements[k]; if (el) el.closest("label").hidden = m !== "pose" || human; }
       form.elements.body.closest("label").hidden = m === "object";
       form.elements.side.closest("label").hidden = m === "object" || !human;
+      form.elements.front.closest("label").hidden = m === "object" || !human;
       if (m === "object") form.elements.body.value = "";
       // Asset types that fit: characters or objects
       const kind = m === "object" ? "prop" : "character", sel = form.elements.preset, keep = sel.value;

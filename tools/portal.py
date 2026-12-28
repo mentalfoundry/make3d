@@ -336,6 +336,8 @@ def build_job(tool, form, job_id):
             args += ["--image", image, "--name", name, "--body", "human"]
             if form.get("side"):
                 args += ["--side", _save_upload(form["side"], up_dir, "side")]
+            if form.get("front"):
+                args += ["--front", _save_upload(form["front"], up_dir, "front")]
             opt("outfit", "--outfit", choices=["library", "generated"])
             opt("seed", "--seed", int, 0, 2 ** 31)
             return "make3d", args, f"Template human from {os.path.basename(image)}", name
@@ -1571,7 +1573,7 @@ AUDIO_EXT = (".wav", ".mp3", ".ogg", ".oga", ".opus", ".flac", ".m4a", ".aac", "
 
 def pack_upload(name, kind, up):
     """A file picked on the pack's settings page: the voice reference clip (any common audio,
-    stored as voice-reference.wav, first 30 s), your own art or a side photo for the model. Saved next to
+    stored as voice-reference.wav, first 30 s), your own art or a side or front photo for the model. Saved next to
     charpack.yaml; returns the name to put in the settings (makepack resolves it there)."""
     d = os.path.join(OUT, name)
     if not os.path.isfile(os.path.join(d, "charpack.yaml")):
@@ -1579,7 +1581,7 @@ def pack_upload(name, kind, up):
     if not isinstance(up, dict) or "data" not in up:
         raise BadRequest("bad upload")
     ext = os.path.splitext(str(up.get("filename", "")).lower())[1]
-    if kind in ("art", "side"):
+    if kind in ("art", "side", "front"):
         if ext not in IMAGE_EXT:
             raise BadRequest(f"{up.get('filename')}: use a png, jpg or webp image")
         for old in IMAGE_EXT:   # one file of each kind per pack

@@ -48,6 +48,8 @@ model:
   image: ""                       # for source: art (path, or a file next to this file, like voice)
   side: ""                        # human bodies, optional: a photo of the head from the side (same as
                                   # image: path or file name); the profile and hairline follow it
+  front: ""                       # human bodies, optional: a real photo of the face, looking at the camera;
+                                  # the face is fitted to it and painted from it
   name: ""                        # for source: existing (defaults to character name)
   seed: null
 

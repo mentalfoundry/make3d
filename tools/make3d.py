@@ -164,6 +164,8 @@ def main():
                          "too); works for short, stiff styles, long hair often ends up patchy")
     ap.add_argument("--side", help="--body human: a photo of the head from the side (either way; the tilt is taken "
                                    "out): the profile and where the hair falls are fitted to it")
+    ap.add_argument("--front", help="--body human: a real photo of the face from the front, looking at the camera: the "
+                                    "face is fitted to it and painted from it, instead of from a redrawn portrait")
     ap.add_argument("--rebuild", action="store_true",
                     help="--body human: build again from the existing human-spec.json (after editing it)")
     ap.add_argument("--no-facepaint", action="store_true",
@@ -178,6 +180,12 @@ def main():
             ap.error("--side goes with --body human")
         if not os.path.isfile(a.side):
             ap.error(f"--side {a.side}: no such file")
+    if a.front:
+        a.front = os.path.abspath(os.path.expanduser(a.front))
+        if not human:
+            ap.error("--front goes with --body human")
+        if not os.path.isfile(a.front):
+            ap.error(f"--front {a.front}: no such file")
     if not a.description and not a.image and not a.raw and not (human and a.rebuild and a.name):
         ap.error("give a description, --image or --raw")
     p = PRESETS.get(a.preset, {})
@@ -332,6 +340,12 @@ def make_human(a, name, out, t0, concept, phase):
         sp = _json.load(open(spec))
         sp["side"] = kept
         _json.dump(sp, open(spec, "w"), indent=2)
+    if a.front:
+        r = subprocess.run([VENV_PY, os.path.join(TOOLS, "human_spec.py"), "--front", a.front, spec],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            sys.exit(f"--front: {(r.stderr or r.stdout).strip().splitlines()[-1]}")
+        print("  " + r.stdout.strip().splitlines()[-1])
     tdir = os.path.join(out, "trellis")
     tblend = os.path.join(tdir, f"{name}.blend")
     if "generated" in (a.outfit, a.hair):

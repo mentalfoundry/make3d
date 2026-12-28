@@ -9,7 +9,7 @@ that from a picture of the head from the side, facing either way:
 traces the outline from the forehead to the throat, finds the eye, and where the hair begins
 behind the cheek. Coordinates are pixels, x to the right, y down, mirrored if need be so that the
 face looks left. solve() (numpy only: human_build.py calls it inside Blender) then finds how the
-head is held in the picture and the face sliders that give the model the same outline.
+head is tilted in the picture and moves the middle of the model's face onto the same outline.
 """
 import json
 import math
@@ -102,6 +102,7 @@ def trace(path, debug=None):
         a, b = max(x - 26, 0), min(x + 10, c.shape[1])
         w = grad[y, a:b] * np.exp(-((np.arange(a, b) - x) / 15.0) ** 2)
         front[y] = a + w.argmax()
+    front = _by_hue(cv2, c, front)
     # forehead: up to where hair covers the front edge; throat: down to where the edge runs far back
     is_skin = np.array([y in range(c.shape[0]) and not np.isnan(front[y]) and skin[y, int(front[y]) + 6:int(front[y]) + 26].mean() > 0.6
                         for y in range(c.shape[0])])
@@ -137,179 +138,251 @@ def trace(path, debug=None):
             cv2.circle(v, tuple(int(q) for q in a), 5, (0, 255, 255), 1)
         cv2.imwrite(debug, v)
     return {"ok": True, "outline": out.round(2).tolist(), "eye": eye.round(2).tolist(),
-            "ear": P[454 if turn > 0 else 234].round(2).tolist(), "hair": hair, "size": list(c.shape[1::-1])}
+            "ear": P[454 if turn > 0 else 234].round(2).tolist(), "marks": {str(i): P[i].round(2).tolist() for i in MARKS} | {str(i): P[_twin(i) if turn < 0 else i].round(2).tolist() for i in NEAR},
+            "hair": hair, "size": list(c.shape[1::-1])}
+
+
+def _by_hue(cv2, c, front):
+    """The outline again by hue alone, where the background's differs from the skin's: light on the
+    edge of a nose is as pale as a sky, and a sharpened picture has a dark line along it."""
+    ab = cv2.GaussianBlur(cv2.cvtColor(c, cv2.COLOR_BGR2LAB), (0, 0), 1.5).astype(np.float32)[..., 1:]
+    ys = np.where(~np.isnan(front))[0]
+    out, W = front.copy(), c.shape[1]
+    # the two hues beside each row, evened out over the rows near it
+    x = np.array([np.median(front[max(y - 12, ys[0]):y + 13][~np.isnan(front[max(y - 12, ys[0]):y + 13])]) for y in ys])
+    far = np.array([np.median(ab[y, max(int(q) - 90, 0):max(int(q) - 45, 1)], 0) for y, q in zip(ys, x)])
+    near = np.array([np.median(ab[y, min(int(q) + 18, W - 2):min(int(q) + 50, W)], 0) for y, q in zip(ys, x)])
+    far, near = (np.stack([_blur(v[:, i], 8) for i in (0, 1)], 1) for v in (far, near))
+    for y, q, f_, n_ in zip(ys, x, far, near):
+        d = n_ - f_
+        if np.linalg.norm(d) < 14 or q < 50:
+            continue
+        a, b = max(int(q) - 45, 0), min(int(q) + 25, W)
+        on = (ab[y, a:b] - f_) @ d / (d @ d) > 0.4
+        run = np.convolve(on, np.ones(8), "valid") >= 8       # (skin from here on, not a lash or a stray hair)
+        if run.any():
+            out[y] = a + run.argmax()
+    return out
 
 
 # ------------------------------------------------------------------ the fit
 
-FRONT_W, EYE_W, EAR_W, EAR_FAR, PRIOR, YAW_W = 0.35, 2.0, 2.0, 0.15, 6.0, 0.2      # weights against one millimetre on the outline
+# down the middle of the face, from between the brows to the chin (MediaPipe's landmarks, on the outline seen from the side)
+MARKS = (8, 168, 6, 197, 195, 5, 4, 1, 19, 94, 2, 164, 0, 13, 17, 18, 200, 199, 175)
+# beside it, on the side towards the camera: eye, brow, mouth corner, nostril, ear. They tell how far the
+# head is turned from a straight side view (they lie further back in the picture the more it is)
+NEAR = (263, 386, 374, 300, 293, 334, 296, 283, 282, 295, 291, 327, 294, 454)
+EAR_W = 1.5           # the ear's direction from the eye, against one landmark
 
 
-def _view(V, pitch, yaw):
-    """Points as the picture shows them (metres; x right, y down, the face to the left), the chin
-    raised by `pitch` and the head turned towards the camera by `yaw` (radians)."""
-    X = V[..., 1] * math.cos(yaw) + V[..., 0] * math.sin(yaw)
-    Y = -V[..., 2]
-    c, s = math.cos(pitch), math.sin(pitch)
-    return np.stack([X * c - Y * s, X * s + Y * c], -1)
+TWIN = {263: 33, 386: 159, 374: 145, 300: 70, 293: 63, 334: 105, 296: 66, 283: 53, 282: 52, 295: 65, 291: 61, 327: 98, 294: 64, 454: 234}
 
 
-def _outline(P, edges, n=140, lo=None, hi=None):
-    """The front edge of the figure: for n heights, the edge there and how far along it."""
-    A, B = P[edges[:, 0]], P[edges[:, 1]]
-    out = []
-    for y in np.linspace(lo, hi, n):
-        on = np.where((A[:, 1] - y) * (B[:, 1] - y) <= 0)[0]
-        if not len(on):
+def _twin(i):
+    return TWIN[i]
+
+
+def smooth(a, b, x):
+    t = np.clip((x - a) / (b - a), 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+def _turn(P, a):
+    """Picture points turned by a (radians), the chin coming down."""
+    c, s = math.cos(a), math.sin(a)
+    return np.stack([P[..., 0] * c + P[..., 1] * s, -P[..., 0] * s + P[..., 1] * c], -1)
+
+
+def _blur(v, n):
+    g = np.exp(-(np.arange(-3 * n, 3 * n + 1) / n) ** 2 / 2)
+    return np.convolve(np.pad(v, 3 * n, "edge"), g / g.sum(), "valid")
+
+
+def _edge(V, polys, zs):
+    """How far forward (smallest y) the middle of the face reaches at each height."""
+    mid = np.abs(V[:, 0]) < 0.012
+    E = np.array([(q[i], q[i - 1]) for q in polys for i in range(len(q)) if mid[q[i]] and mid[q[i - 1]]])
+    A, B = V[E[:, 0]], V[E[:, 1]]
+    out = np.full(len(zs), np.nan)
+    for k, z in enumerate(zs):
+        on = (A[:, 2] - z) * (B[:, 2] - z) <= 0
+        if on.any():
+            a, b = A[on], B[on]
+            t = (z - a[:, 2]) / np.where(np.abs(b[:, 2] - a[:, 2]) < 1e-9, 1e-9, b[:, 2] - a[:, 2])
+            out[k] = (a[:, 1] + (b[:, 1] - a[:, 1]) * np.clip(t, 0, 1)).min()
+    ok = ~np.isnan(out)
+    return np.interp(zs, zs[ok], out[ok])
+
+
+def _rim(V, polys, zs, turn):
+    """The same as _edge for a head turned towards the camera: the outline is wherever the face
+    reaches furthest, on the brow and forehead a little to the far side of the middle."""
+    near = np.abs(V[:, 0]) < 0.05
+    E = np.array([(q[i], q[i - 1]) for q in polys for i in range(len(q)) if near[q[i]] and near[q[i - 1]]])
+    u = V[:, 1] * math.cos(turn) + V[:, 0] * math.sin(turn)
+    A, B, ua, ub = V[E[:, 0], 2], V[E[:, 1], 2], u[E[:, 0]], u[E[:, 1]]
+    out = np.full(len(zs), np.nan)
+    for k, z in enumerate(zs):
+        on = (A - z) * (B - z) <= 0
+        if on.any():
+            t = (z - A[on]) / np.where(np.abs(B[on] - A[on]) < 1e-9, 1e-9, B[on] - A[on])
+            out[k] = (ua[on] + (ub[on] - ua[on]) * np.clip(t, 0, 1)).min()
+    ok = ~np.isnan(out)
+    return np.interp(zs, zs[ok], out[ok])
+
+
+def _pose(V, front, pic):
+    """(turn, tilt), radians, of the head in the picture: turned from a straight side view towards the
+    camera, chin up. The middle of the face and what lies beside it, against the model's."""
+    ok, tri = list(front[0]), front[1]
+    at = lambda i: sum(w * V[v] for v, w in zip(*tri[ok.index(i)]))
+    ids = [i for i in MARKS + NEAR if i in ok and str(i) in pic["marks"]]
+    M, Q = np.array([at(i) for i in ids]), np.array([pic["marks"][str(i)] for i in ids], float)
+    w = np.array([1.0 if i in MARKS else 1.5 for i in ids])[:, None]
+    best = None
+    for turn in np.radians(np.arange(0, 31, 1.0)):
+        m2 = np.stack([M[:, 1] * math.cos(turn) + M[:, 0] * math.sin(turn), -M[:, 2]], 1)
+        m0 = (m2 * w).sum(0) / w.sum()
+        q0 = (Q * w).sum(0) / w.sum()
+        zm, zq = (m2 - m0) @ (1, 1j), (Q - q0) @ (1, 1j)
+        r = (np.conj(zq) * w[:, 0] @ zm) / (np.conj(zq) * w[:, 0] @ zq)
+        cost = (np.abs(zq * r - zm) ** 2 * w[:, 0]).sum()
+        if best is None or cost < best[0]:
+            best = (cost, turn, -np.angle(r))
+    return best[1], best[2]
+
+
+def solve(V, polys, front, pic):
+    """The head's turn first; then the outline fitted twice, as moving the middle of the face
+    moves the outline of a turned head a little further along. See _solve."""
+    turn, _ = _pose(V, front, pic)
+    a = _solve(V, polys, front, pic, turn)
+    b = _solve(V + a["move"], polys, front, pic, turn)
+    b["move"] = a["move"] + b["move"]
+    b["text"] = (f"side view fitted: head turned {math.degrees(turn):.0f} deg to the camera, held {b['pitch']:+.0f} deg (chin up; the ear says "
+                 f"{b['by_ear']:+.0f}); outline {a['before'] * 1000:.1f} -> {b['left'] * 1000:.1f} mm off; moved forward or back by up to "
+                 f"{np.abs(b['move'][:, 1]).max() * 1000:.0f} mm, up or down by up to {np.abs(b['move'][:, 2]).max() * 1000:.0f} mm")
+    return b
+
+
+def _solve(V, polys, front, pic, turn):
+    """V (N, 3): the model, facing -Y, metres; front: the landmarks' (indices, [(vertices, weights)])
+    from the front fit. turn: how far the head is turned to the camera; how it is tilted
+    comes from the landmarks down the face and the ear. Then the middle of the face is moved onto
+    the picture's outline, landmark by landmark, the cheeks and jaw following less and less.
+    (Sliders can't: with the few that shape a profile, the outline only fits a head that is also
+    turned, and is wrong when seen from the side.) Returns {"move": (N, 3), "pitch", "hair": where the
+    hair begins, as (y, z) on the model, "text"}."""
+    ok, tri = list(front[0]), front[1]
+    at = lambda i: sum(w * V[v] for v, w in zip(*tri[ok.index(i)]))
+    ids = [i for i in MARKS if i in ok and str(i) in pic["marks"]]
+    M = np.array([at(i) for i in ids])
+    C = np.array(pic["outline"], float)
+    Q = np.array([pic["marks"][str(i)] for i in ids], float)
+    Q = C[((Q[:, None] - C[None]) ** 2).sum(2).argmin(1)]             # onto the outline
+    ct, st = math.cos(turn), math.sin(turn)
+    seen = lambda p: np.array((p[1] * ct + abs(p[0]) * st, -p[2]))
+    m2 = np.stack([M[:, 1] * ct, -M[:, 2]], 1)
+    eye, ear = seen(at(263)), seen(at(454))
+    e_p = np.array(pic["ear"]) - np.array(pic["eye"][0])
+    # tilt, scale and place: the landmarks onto the model's
+    want = math.atan2(*(ear - eye)[::-1])
+    best = None
+    for a in np.radians(np.arange(-30, 45, 0.25)):
+        q = _turn(Q, a)
+        q0, m0 = q.mean(0), m2.mean(0)
+        k = ((q - q0) * (m2 - m0)).sum() / ((q - q0) ** 2).sum()
+        if k <= 0:
             continue
-        t = (y - A[on, 1]) / np.where(np.abs(B[on, 1] - A[on, 1]) < 1e-9, 1e-9, B[on, 1] - A[on, 1])
-        x = A[on, 0] + (B[on, 0] - A[on, 0]) * np.clip(t, 0, 1)
-        k = x.argmin()
-        out.append((edges[on[k], 0], edges[on[k], 1], float(np.clip(t[k], 0, 1))))
-    return out
+        gap = np.linalg.norm((q - q0) * k + m0 - m2, axis=1)
+        r = _turn(e_p, a)
+        off = (math.atan2(r[1], r[0]) - want + math.pi) % (2 * math.pi) - math.pi
+        cost = (gap ** 2).sum() + EAR_W * (off * np.linalg.norm(ear - eye)) ** 2 * 4
+        if best is None or cost < best[0]:
+            best = (cost, a, k, m0 - q0 * k, off)
+    _, a, k, t, off = best
+    place = lambda P: _turn(np.asarray(P, float), a) * k + t             # -> (y, -z) on the model
+    c, q = place(C), place(Q)
+    zs = np.arange(M[:, 2].min() - 0.02, V[:, 2].max(), 0.0005)
+    now, rim = _edge(V, polys, zs), _rim(V, polys, zs, turn)
+    # heights: landmark to landmark; above the brow and below the chin as at the last one
+    order = np.argsort(M[:, 2])
+    mz, dz = M[order, 2], -q[order, 1] - M[order, 2]
+    lift = _blur(np.clip(np.interp(zs, mz, dz), -0.005, 0.005), 5)
+    lift = lift * (1 - smooth(mz[-1], mz[-1] + 0.02, zs))
+    cz, first = -c[:, 1], np.argsort(-c[:, 1], kind="stable")
+    cy = c[first, 0]
+    then = np.interp(zs + lift, cz[first], cy)
+    top = cz.max() - 0.02                    # (the hair covers the rest of the forehead)
+    fwd = (then - rim) / ct
+    fwd = np.where(zs > top, fwd[np.searchsorted(zs, top) - 1] if top < zs[-1] else fwd, fwd)
+    low = np.searchsorted(zs, M[ids.index(199), 2])         # (below, the outline turns under: no telling how far forward)
+    fwd[:low] = fwd[low]
+    fwd = np.clip(fwd, -0.014, 0.014)
+    up = smooth(mz[-1], mz[-1] + 0.015, zs)              # (the forehead is smooth: a ripple there is a stray hair)
+    fwd = _blur(fwd, 4) * (1 - up) + _blur(fwd, 16) * up
+    before = np.abs(then - rim)[(zs > M[ids.index(199), 2]) & (zs < min(top, mz[-1] + 0.03))].mean()
+    # the nose stands on the face: what it alone gains goes to it alone
+    z_of = lambda i: M[ids.index(i), 2]
+    z0, z1 = z_of(2) - 0.002, z_of(168)
+    on = (zs > z0) & (zs < z1)
+    ground = fwd.copy()
+    ground[on] = np.interp(zs[on], [z0, z1], [np.interp(z0, zs, fwd), np.interp(z1, zs, fwd)])
+    ground = _blur(ground, 6)
+    nose = fwd - ground
+    x, y, z = np.abs(V[:, 0]), V[:, 1], V[:, 2]
+    f = lambda v: np.interp(z, zs, v)
+    here = f(now)
+    chin, brow = z_of(175), z_of(8)
+    wide = np.interp(z, [chin, z_of(17), z_of(2), z_of(168), brow, brow + 0.04], [0.05, 0.045, 0.045, 0.045, 0.06, 0.075])
+    side = 1 - smooth(0.12, 1.0, x / wide)
+    deep = 1 - smooth(0.03, 0.085, y - here)
+    tall = smooth(chin - 0.045, chin - 0.008, z) * (1 - smooth(V[:, 2].max() - 0.06, V[:, 2].max() - 0.01, z))
+    # how much of the nose a point is: from the cheek beside it (0) to the ridge (1)
+    base = f(np.interp(zs, [z0, z1], [np.interp(z0, zs, now), np.interp(z1, zs, now)])) + 0.012
+    part = np.clip((base - y) / np.maximum(base - here, 0.004), 0, 1) * (1 - smooth(0.012, 0.024, x))
+    move = np.zeros_like(V)
+    move[:, 1] = (f(ground) * side + f(nose) * part) * deep * tall
+    move[:, 2] = f(lift) * side * deep * tall
+    # round the chin the outline turns under: there along rays from its middle, forward to straight
+    # down, and no further (where the throat begins depends on how the head is held)
+    zc = z_of(199)
+    hub = np.array([np.interp(zc, zs, now) + 0.018, zc])
+    mid = np.abs(x) < 0.012
+    E = np.array([(q_[i], q_[i - 1]) for q_ in polys for i in range(len(q_)) if mid[q_[i]] and mid[q_[i - 1]]])
+    th = np.radians(np.arange(0, 100, 2.0))
+    ray = np.stack([-np.cos(th), -np.sin(th)], 1)
 
-
-def _normals(Q):
-    T = np.gradient(Q, axis=0)
-    T /= np.maximum(np.linalg.norm(T, axis=1), 1e-9)[:, None]
-    return np.stack([T[:, 1], -T[:, 0]], 1)
-
-
-def solve(V, polys, D, names, front, pic, log=None):
-    """V (N, 3) the model facing -Y, metres; D (K, N, 3) what each slider at 1 moves; front: the
-    landmarks' (indices, [(vertices, weights)]) from the front fit. The ear and the eye say how the head is held whatever the profile is like: from
-    the outline alone, a raised chin and a jutting one look the same. Returns {"values": {slider:
-    weight}, "pitch", "yaw", "text", "hair": where the hair begins, as (y, z) on the model}."""
-    C = np.array(pic["outline"])
-    keep = np.r_[True, np.linalg.norm(np.diff(C, axis=0), axis=1) > 0]
-    C = C[keep]
-    seg = np.r_[0, np.cumsum(np.linalg.norm(np.diff(C, axis=0), axis=1))]
-    u = np.arange(0, seg[-1], 2.0)
-    C = np.stack([np.interp(u, seg, C[:, i]) for i in (0, 1)], 1)
-    CN = _normals(np.stack([np.convolve(np.pad(C[:, i], 4, "edge"), np.ones(9) / 9, "valid") for i in (0, 1)], 1))
-    ok, tri = front
-    ok = list(ok)
-    at = lambda i, X: sum(w * X[..., v, :] for v, w in zip(*tri[ok.index(i)]))
-    eye_m, eye_d = at(263, V), at(263, D)
-    ear_m, ear_d = at(454, V), at(454, D)         # just in front of the ear
-    eye_p = np.array(pic["eye"][0])
-    ear_p = np.array(pic["ear"])
-    chin_m, brow_m = at(152, V), at(10, V)
-    mid = np.abs(V[:, 0]) < 0.045
-    edges = np.unique(np.sort([(q[i], q[i - 1]) for q in polys for i in range(len(q)) if mid[q[i]] and mid[q[i - 1]]], axis=1), axis=0)
-    edges = edges[(V[edges[:, 0], 1] < eye_m[1] + 0.05)]
-    # the front view must stay as it is: how each slider moves the front landmarks (x, z)
-    F = np.stack([(D[:, v] * np.array(w)[None, :, None]).sum(1)[:, [0, 2]] for v, w in tri], 1).reshape(len(D), -1).T * 1000 * FRONT_W
-    F = F / math.sqrt(len(tri) / 140)
-    face = np.linalg.norm(brow_m - chin_m)
-
-    def fit(pitch, yaw, rounds, held=None):         # held: these slider values, only place the picture
-        x, K = np.zeros(len(D)), len(D)
-        R0 = _view(V, pitch, yaw)
-        RD = _view(D, pitch, yaw)
-        em, am = _view(eye_m, pitch, yaw), _view(ear_m, pitch, yaw)
-        lo, hi = _view(brow_m, pitch, yaw)[1], _view(chin_m, pitch, yaw)[1]
-        lo, hi = min(lo, hi) - 0.004, max(lo, hi) + 0.012
-        fixed = np.array([em, am])         # and the same two in the picture
-        fixed_d = np.stack([_view(eye_d, pitch, yaw), _view(ear_d, pitch, yaw)])
-        fixed_p, fixed_w = np.array([eye_p, ear_p]), np.array([EYE_W, EAR_W])
-        s = np.linalg.norm(eye_p - ear_p) / np.linalg.norm(em - am)
-        t = eye_p - s * em
-        cost = 9e9
-        for it in range(rounds):
-            Pc = R0 + np.tensordot(x, RD, 1)
-            o = _outline(Pc, edges, 140, lo, hi)
-            ia, ib, w = np.array([a for a, _, _ in o]), np.array([b for _, b, _ in o]), np.array([c for _, _, c in o])[:, None]
-            m0 = R0[ia] * (1 - w) + R0[ib] * w
-            md = RD[:, ia] * (1 - w) + RD[:, ib] * w
-            m = Pc[ia] * (1 - w) + Pc[ib] * w
-            mn = _normals(m)
-            q = s * m + t
-            d2 = ((q[:, None] - C[None]) ** 2).sum(2) + (40 if it < 3 else 25) ** 2 * (1 - mn @ CN.T) * 2
-            j = d2.argmin(1)
-            good = (j > 2) & (j < len(C) - 3)
-            N, T = CN[j], C[j]
-            gap = np.abs(((q - T) * N).sum(1)) / s * 1000
-            wt = good * np.minimum(1, 4 / np.maximum(gap, 1e-6)) ** 0.5
-            # unknowns: sliders, ds/s, tx, ty (in mm, all divided by s)
-            A = np.zeros((len(m) + 4, K + 3))
-            b = np.zeros(len(m) + 4)
-            A[:-4, :K] = np.einsum("kpi,pi->pk", md, N) * 1000
-            A[:-4, K] = (m0 * N).sum(1) * 1000
-            A[:-4, K + 1:] = N
-            b[:-4] = (((T - t) / s - m0) * N).sum(1) * 1000
-            A[:-4] *= wt[:, None]
-            b[:-4] *= wt
-            for k in (0, 1):
-                at_ = slice(len(m) + 2 * k, len(m) + 2 * k + 2)
-                M = np.eye(2)
-                if k == 1:     # the ear: its direction from the eye is sure, how far it is less so
-                    e_ = (ear_p - eye_p) / np.linalg.norm(ear_p - eye_p)
-                    M = np.array([[-e_[1], e_[0]], e_ * EAR_FAR])
-                A[at_, :K] = M @ fixed_d[k].T * 1000 * fixed_w[k]
-                A[at_, K] = M @ fixed[k] * 1000 * fixed_w[k]
-                A[at_, K + 1:] = M * fixed_w[k]
-                b[at_] = M @ ((fixed_p[k] - t) / s - fixed[k]) * 1000 * fixed_w[k]
-            G = A.T @ A
-            G[:K, :K] += F.T @ F + PRIOR ** 2 * np.eye(K)
-            G[K:, K:] += np.eye(3) * 1e-6
-            g = A.T @ b
-            z = np.zeros(K + 3)
-            free = np.ones(K + 3, bool)
-            if held is not None:
-                z[:K], free[:K] = held, False
-            for _ in range(25):       # least squares with every slider in 0..1
-                z[free] = np.linalg.solve(G[np.ix_(free, free)], g[free] - G[np.ix_(free, ~free)] @ z[~free])
-                out = free & np.r_[(z[:K] < 0) | (z[:K] > 1), np.zeros(3, bool)]
-                if not out.any():
-                    break
-                z[:K] = np.clip(z[:K], 0, 1)
-                free &= ~out
-            x = z[:K]
-            t = t + z[K + 1:] / 1000 * s
-            s = s * (1 + z[K])
-            e = A @ z - b
-            cost = (e ** 2).sum() + ((F @ x) ** 2).sum() + PRIOR ** 2 * (x ** 2).sum() + 400 * (1 - good.mean()) + YAW_W * math.degrees(yaw) ** 2
-        return cost, x, s, t, np.abs(e[:-4])[good].mean(), (np.linalg.norm(e[-4:-2]) / EYE_W, np.linalg.norm(e[-2:]) / EAR_W), np.abs(F @ x).max() / FRONT_W * math.sqrt(len(tri) / 140)
-
-    deg = math.radians
-    grid = [(fit(deg(p), deg(y), 5)[0], p, y) for p in range(-24, 37, 4) for y in (-8, 0, 8, 16, 24)]
-    if log:
-        for y in (-8, 0, 8, 16, 24):
-            log(f"yaw {y:3}: " + " ".join(f"{p}:{c:.0f}" for c, p, yy in grid if yy == y))
-    _, p0, y0 = min(grid)
-    # several ways to hold the head fit nearly as well, and a hair's difference in the landmarks would
-    # pick another one each time: take them all, the better the more
-    near = [(fit(deg(p), deg(y), 8), p, y) for p in np.arange(p0 - 4, p0 + 4.1, 1.0) for y in np.arange(y0 - 6, y0 + 6.1, 3.0)]
-    c = np.array([n[0][0] for n in near])
-    w = np.exp(-(c - c.min()) / (0.12 * c.min()))
-    w /= w.sum()
-    p1, y1 = (float(sum(w_ * n[i] for w_, n in zip(w, near))) for i in (1, 2))
-    cost, x, s, t, err, eye_e, front_e = fit(deg(p1), deg(y1), 10, held=sum(w_ * n[0][1] for w_, n in zip(w, near)))
-    err0 = _plain(V, edges, C, CN, fit, deg(p1), deg(y1), s, t)
-    x = x.copy()
-    for k in range(0, len(names), 2):       # (a slider's two directions come in pairs)
-        x[k:k + 2] -= x[k:k + 2].min()
-    values = {n: round(float(v), 3) for n, v in zip(names, x) if v > 0.02}
-    # the hair's edge, straightened up onto the model
-    c_, s_ = math.cos(-deg(p1)), math.sin(-deg(p1))
-    H = (np.array(pic["hair"], float).reshape(-1, 2) - t) / s
-    H = np.stack([H[:, 0] * c_ - H[:, 1] * s_, H[:, 0] * s_ + H[:, 1] * c_], 1)
-    # (it runs over the side of the head, which the turn towards the camera shifts)
-    hair = np.stack([(H[:, 0] - 0.065 * math.sin(deg(y1))) / math.cos(deg(y1)), -H[:, 1]], 1).round(4).tolist()
-    return {"values": values, "pitch": float(p1), "yaw": float(y1), "scale": float(s), "shift": [float(v) for v in t], "hair": hair,
-            "text": f"side view fitted: head held {p1:+.0f} deg (chin up), turned {y1:+.0f} deg; outline error {err0:.1f} -> {err:.1f} mm, "
-                    f"eye {eye_e[0]:.1f} mm, ear {eye_e[1]:.1f} mm, front view moved {front_e:.1f} mm at most; {len(values)} sliders"}
-
-
-def _plain(V, edges, C, CN, fit, pitch, yaw, s, t):
-    """Mean distance of the unfitted model's outline from the picture's, held the same way."""
-    P = _view(V, pitch, yaw)
-    q0 = (C - t) / s
-    o = _outline(P, edges, 140, q0[:, 1].min() + 0.004, q0[:, 1].max() - 0.05)
-    m = np.array([P[a] * (1 - w) + P[b] * w for a, b, w in o])
-    m = m - np.median(m[:, None, :] - q0[((m[:, None] - q0[None]) ** 2).sum(2).argmin(1)][:, None, :], 0)
-    return float(np.sqrt(((m[:, None] - q0[None]) ** 2).sum(2).min(1)).mean() * 1000)
+    def reach(A, B):          # the furthest crossing of each ray with the segments A-B
+        out = np.full(len(th), np.nan)
+        A, B = A - hub, B - hub
+        for n, d in enumerate(ray):
+            a_, b_ = A[:, 0] * d[1] - A[:, 1] * d[0], B[:, 0] * d[1] - B[:, 1] * d[0]
+            on = (a_ * b_ <= 0) & (a_ != b_)
+            f_ = a_[on] / (a_[on] - b_[on])
+            r_ = ((A[on] + (B[on] - A[on]) * f_[:, None]) @ d)
+            r_ = r_[(r_ > 0.006) & (r_ < 0.04)]
+            if len(r_):
+                out[n] = r_.max()
+        return out
+    mine, theirs = reach(V[E[:, 0]][:, 1:], V[E[:, 1]][:, 1:]), reach(c[:-1] * (1 / ct, -1), c[1:] * (1 / ct, -1))
+    both = ~np.isnan(mine) & ~np.isnan(theirs)
+    if both.sum() > 25:
+        grow = _blur(np.clip(np.interp(th, th[both], (theirs - mine)[both]), -0.008, 0.008), 3)
+        rel = V[:, 1:] - hub
+        ang = np.arctan2(-rel[:, 1], -rel[:, 0])              # 0 forward, 90 degrees down
+        far = np.linalg.norm(rel, axis=1)
+        g = np.interp(ang, th, grow) * (1 - smooth(1.75, 2.6, ang)) * np.clip(far / np.interp(ang, th[both], mine[both]), 0, 1)
+        g *= side * (1 - smooth(0.0, 0.03, far - 0.03))
+        w = smooth(zc + 0.003, zc - 0.003, z)[:, None]
+        move[:, 1:] = move[:, 1:] * (1 - w) + (rel / np.maximum(far, 1e-6)[:, None] * g[:, None]) * w
+    new = _rim(V + move, polys, zs, turn)
+    left = np.abs(np.interp(zs, cz[first], cy) - new)[(zs > M[ids.index(199), 2]) & (zs < min(top, mz[-1] + 0.03))].mean()
+    H = place(np.array(pic["hair"], float).reshape(-1, 2))
+    H[:, 0] = (H[:, 0] - 0.065 * st) / ct                 # (on the side of the head)
+    pitch = math.degrees(a)
+    return {"move": move, "pitch": pitch, "scale": k, "shift": t.tolist(), "hair": np.stack([H[:, 0], -H[:, 1]], 1).round(4).tolist(),
+            "before": before, "left": left, "by_ear": pitch - math.degrees(off)}
 
 
 if __name__ == "__main__":

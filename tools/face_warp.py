@@ -98,6 +98,59 @@ def composite(cv2, np, out, alpha, inner, base, face_w, skin=None, hair=None):
     return rgba, {"skin_ratio": [round(float(v), 4) for v in ratio[::-1]]}
 
 
+def place_brows(np, ps, pd):
+    """The render's landmarks with the brows where the portrait has them against the eyes. The
+    model's own brows are off, so the landmarks there are only a guess. The skin around them
+    follows, less and less with the distance; the eyes stay."""
+    lids = PARTS[0] + PARTS[1]
+    hold = lids + [168, 6]
+    a, b = ps[hold], pd[hold]
+    a0, b0 = a.mean(0), b.mean(0)
+    # turn and size, by least squares (points as complex numbers)
+    za, zb = (a - a0) @ (1, 1j), (b - b0) @ (1, 1j)
+    m = (np.conj(za) @ zb) / (np.conj(za) @ za)
+    z = ((ps - a0) @ (1, 1j)) * m
+    want = np.stack([z.real, z.imag], 1) + b0
+    face_w = float(np.ptp(pd[FACE_OVAL][:, 0]))
+    brow = pd[PARTS[2] + PARTS[3]]
+    far = np.hypot(*(pd[:, None] - brow[None]).transpose(2, 0, 1)).min(1) / face_w
+    eye = np.hypot(*(pd[:, None] - pd[lids][None]).transpose(2, 0, 1)).min(1) / face_w
+    w = np.clip(1 - far / 0.16, 0, 1) * np.clip(eye / 0.05, 0, 1)
+    w[PARTS[2] + PARTS[3]] = 1
+    w[FACE_OVAL] = 0
+    return (pd + (want - pd) * w[:, None]).astype(np.float32)
+
+
+def even_brows(cv2, np, out, pd):
+    """A photo with hair over the end of one brow: that brow becomes the mirror image of the other.
+    (The model's face is the same on both sides, its middle in the picture's.) Returns the picture."""
+    H, W = out.shape[:2]
+    grey = cv2.GaussianBlur(out.mean(2).astype(np.float32), (0, 0), 3)
+    sides = (([107, 66, 105, 63, 70], [55, 65, 52, 53, 46]), ([336, 296, 334, 293, 300], [285, 295, 282, 283, 276]))
+    ink = []
+    for up, lo in sides:                    # how much darker than the skin above it the outer half is
+        t = np.linspace(2, 3.8, 40)
+        a, b = (np.stack([np.interp(t, range(5), pd[ids, c]) for c in (0, 1)], 1) for ids in (up, lo))
+        at = lambda v: np.median([grey[int(y), int(x)] for x, y in a * (1 - v) + b * v])
+        ink.append(1 - min(at(0.35), at(0.5), at(0.65)) / max(at(-0.9), 1))
+    bad = int(ink[1] < ink[0])
+    if min(ink) > 0.75 * max(ink) or max(ink) < 0.1:
+        return out
+    face_w = float(np.ptp(pd[FACE_OVAL][:, 0]))
+    flip = out[:, ::-1]
+    twin = pd[sides[1 - bad][0] + sides[1 - bad][1]] * (-1, 1) + (W - 1, 0)      # the clear brow, seen in the mirror
+    both = np.concatenate([twin, pd[sides[bad][0] + sides[bad][1]]])
+    m = cv2.fillPoly(np.zeros((H, W), np.uint8), [cv2.convexHull(np.round(both).astype(np.int32))], 1)
+    k = int(face_w * 0.05) | 1
+    m = cv2.GaussianBlur(cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3 * k, k))).astype(np.float32), (0, 0), face_w * 0.012)
+    eye = cv2.fillPoly(np.zeros((H, W), np.uint8), [cv2.convexHull(np.round(pd[PARTS[bad]]).astype(np.int32))], 1)
+    m *= 1 - cv2.GaussianBlur(cv2.dilate(eye, np.ones((k // 2 | 1,) * 2, np.uint8)).astype(np.float32), (0, 0), face_w * 0.008)
+    # in the light of its own side
+    x, y = pd[[9, 151, 107 if bad == 0 else 336]].mean(0).astype(int)
+    box = lambda im: np.median(im[y - 12:y + 13, x - 12:x + 13].reshape(-1, 3), 0)
+    return out * (1 - m[..., None]) + np.clip(flip * (box(out) / np.maximum(box(flip), 1)), 0, 255) * m[..., None]
+
+
 def mend_brows(cv2, np, out, pd):
     """Blonde hair that hangs over the outer end of a brow in the portrait: (hair, tail), two
     pictures the size of out. hair (0-1) is where it lies on and around the brow, not to be
@@ -228,6 +281,8 @@ def main():
     ap.add_argument("--strict", action="store_true",
                     help="outside the eyes, brows, nose and lips paint only what's close to the render's "
                          "colour (a template body's plain skin: keeps the concept's hair and shadows off)")
+    ap.add_argument("--photo", action="store_true",
+                    help="a real photo, not a drawn portrait: a brow under the hair is mirrored from the other")
     ap.add_argument("--skin", help="R,G,B 0-255: the skin's true colour (the tone the rest of the body takes), "
                                    "instead of the painted area's median (wrong under a beard)")
     ap.add_argument("--no-lower", action="store_true",
@@ -247,6 +302,8 @@ def main():
     ps = np.array([(u * src.shape[1], v * src.shape[0]) for u, v in ls[:468]], np.float32)
     pd = np.array([(u * W, v * H) for u, v in ld[:468]], np.float32)
 
+    if a.photo:
+        pd = place_brows(np, ps, pd)
     # triangles over the render's landmarks (indices shared by both sets)
     sub = cv2.Subdiv2D((0, 0, W, H))
     inside = [(i, p) for i, p in enumerate(pd) if 0 <= p[0] < W and 0 <= p[1] < H]
@@ -283,6 +340,8 @@ def main():
         out[y0:y1, x0:x1] = out[y0:y1, x0:x1] * (1 - mm[..., None]) + patch[y0 - y:y1 - y, x0 - x:x1 - x] * mm[..., None]
         cover[y0:y1, x0:x1] = np.maximum(cover[y0:y1, x0:x1], mm)
 
+    if a.photo:
+        out = even_brows(cv2, np, out, pd).astype(np.float32)
     # the face inside its outline, shrunk a little and feathered, so the edge blends into the model's skin
     oval = np.round(pd[FACE_OVAL]).astype(np.int32)
     mask = np.zeros((H, W), np.uint8)
@@ -299,7 +358,8 @@ def main():
     # The eyes, brows, nose and lips are always painted (that's where the bake is worst).
     inner = np.zeros((H, W), np.uint8)
     if a.strict:   # each feature on its own: a hull over all of them reaches the temples' hair
-        for part in PARTS:
+        # (a photo's lids too, up to the brows: the plain skin has its own make-up there)
+        for part in PARTS + ([PARTS[0] + PARTS[2], PARTS[1] + PARTS[3]] if a.photo else []):
             cv2.fillPoly(inner, [cv2.convexHull(np.round(pd[part]).astype(np.int32))], 255)
         kk = max(3, int(face_w * 0.04)) | 1
         inner = cv2.GaussianBlur(cv2.dilate(inner, np.ones((kk, kk), np.uint8)).astype(np.float32) / 255,

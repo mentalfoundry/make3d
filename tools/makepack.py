@@ -189,6 +189,11 @@ def part_model(cfg, name, force):
             if not os.path.isfile(side):
                 sys.exit(f"model.side {side!r} isn't a file")
             args += ["--side", side]
+        if (m.get("front") or "").strip():
+            front = os.path.expanduser(m["front"])
+            if not os.path.isfile(front):
+                sys.exit(f"model.front {front!r} isn't a file")
+            args += ["--front", front]
         if src == "art":
             img = os.path.expanduser(m.get("image") or "")
             if not os.path.isfile(img):
@@ -260,7 +265,7 @@ def make_human_look(lk, base, ln, ldir):
     the library, picked for the look's description. No redraw, so the face can't drift."""
     import human_spec
     spec = json.load(open(os.path.join(OUT, base, "human-spec.json")))
-    for k in ("face", "concept"):   # the base's pictures, by absolute path
+    for k in ("face", "concept", "front", "side"):   # the base's pictures, by absolute path
         if spec.get(k) and not os.path.isabs(spec[k]):
             spec[k] = os.path.join(OUT, base, spec[k])
     spec.pop("outfit", None)   # the base's own generated clothes stay with the base
@@ -534,7 +539,7 @@ def main():
     path, cfg = load(a.pack)
     check(cfg)
     # files picked in the portal are stored next to charpack.yaml, by name
-    for sect, key in (("voice", "reference_wav"), ("model", "image"), ("model", "side")):
+    for sect, key in (("voice", "reference_wav"), ("model", "image"), ("model", "side"), ("model", "front")):
         v = (cfg.get(sect) or {}).get(key) or ""
         if v and not os.path.isabs(os.path.expanduser(v)):
             cfg[sect][key] = os.path.join(os.path.dirname(os.path.abspath(path)), v)

@@ -231,6 +231,7 @@ def grow(V, polys, skin_polys, scalp_mask, normals, eye, ear_y, chin, top, axis,
             back = np.interp(p[2], edge[0], edge[1]) + soft
             back -= 0.12 * smooth(edge[0][0], chin - 0.05, p[2])
             back = min(back, ear_y + 0.02) - 0.03 * smooth(edge[0][-1] - 0.02, edge[0][-1], p[2])
+            back -= 0.035 * smooth(0.2, 0.42, (p[2] - eye[2]) / (top - eye[2]))      # (over the temple, to the scalp's own edge)
             if p[1] < back:
                 p = p.copy()
                 p[1] = back

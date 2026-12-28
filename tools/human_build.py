@@ -276,16 +276,21 @@ def recolour(img, target, mode, amount=1.0):
 
 
 def iris_recolour(img, target):
-    """Recolour the iris disc of a MakeHuman eye texture (its saturated, darker part)."""
-    px = pixels(img)
+    """Recolour the two iris discs of a MakeHuman eye texture (every one has them in the same place),
+    keeping their light and dark detail."""
+    px = pixels(img)                                      # (bottom row first)
     rgb = px[..., :3]
-    mx, mn = rgb.max(-1), rgb.min(-1)
-    sat = (mx - mn) / np.maximum(mx, 1e-4)
+    h, w = rgb.shape[:2]
     lum = rgb @ np.array([0.2126, 0.7152, 0.0722])
-    iris = np.clip((sat - 0.25) / 0.2, 0, 1) * np.clip((0.75 - lum) / 0.2, 0, 1)
-    ref = float(np.median(lum[iris > 0.5])) if (iris > 0.5).sum() > 50 else 0.2
-    col = np.clip(np.asarray(target)[None, None, :] * (lum / max(ref, 1e-4))[..., None], 0, 1)
-    new = rgb * (1 - iris[..., None]) + col * iris[..., None]
+    yy, xx = np.mgrid[:h, :w]
+    new = rgb.copy()
+    for u, v in ((0.707, 0.705), (0.293, 0.299)):
+        d = np.hypot(xx / w - u, yy / h - v) / 0.113
+        disc = (d > 0.35) & (d < 0.85)
+        ref = max(float(np.median(lum[disc])), 1e-3)
+        col = np.clip(np.asarray(target)[None, None, :] * ((lum / ref) ** 0.8)[..., None], 0, 1)
+        m = np.clip((1.04 - d) / 0.08, 0, 1)[..., None]
+        new = new * (1 - m) + col * m
     return new_image(img.name + "-iris", np.concatenate([new, px[..., 3:]], -1))
 
 
@@ -541,14 +546,6 @@ def fit_face(concept):
     return values
 
 
-# the sliders a side view can judge, that the front fit leaves alone or only half sees
-SIDE_SLIDERS = ("nose-scale-depth", "nose-trans-forward", "nose-hump", "nose-greek", "nose-curve", "nose-point-up",
-                "nose-base-up", "nose-volume", "nose-compression", "nose-septumangle",
-                "mouth-scale-depth", "mouth-trans-forward", "mouth-lowerlip-volume", "mouth-upperlip-volume",
-                "mouth-philtrum-volume", "chin-prominent", "chin-prognathism", "chin-height", "chin-jaw-drop",
-                "forehead-trans-forward", "forehead-nubian", "eyebrows-trans-forward", "head-scale-depth")
-
-
 def fit_profile(side):
     """Give the face the outline of the side picture (face_profile.py), keeping its front view."""
     import face_profile
@@ -564,42 +561,345 @@ def fit_profile(side):
     if not pic.get("ok") or not FRONT_FIT:
         log(f"side fit skipped: {pic.get('error') or 'no front fit to go with it'}")
         return None
-    cur, basis = world_verts(body), FRONT_FIT["basis"]
+    cur = world_verts(body)
     skin = np.zeros(len(cur), bool)
     skin[body_only_vertices()] = True
     cx, cz, size = head_box()
     near = skin & (cur[:, 2] > cz - size * 0.62)
     polys = [list(p.vertices) for p in body.data.polygons if all(near[i] for i in p.vertices)]
-    tdir = LocationService.get_mpfb_data("targets")
-    vars_, D = [], []
-    for n in SIDE_SLIDERS:
-        group = n.split("-")[0]
-        have = lambda t: os.path.exists(os.path.join(tdir, group, t + ".target.gz"))
-        pair = next(((n + a_ if a_ else n, b_) for a_, b_ in (("-incr", n + "-decr"), ("-convex", n + "-concave"),
-                                                             ("", n.replace("-forward", "-backward")), ("", n.replace("-up", "-down")),
-                                                             ("-uncompress", n + "-compress"))
-                     if have(n + a_) and b_ != n and have(b_)), None)
-        if not pair:
-            log(f"side fit: no slider {n}")
-            continue
-        for t in pair:
-            k = TargetService.load_target(body, TargetService.target_full_path(t), weight=0.0, name="fit-tmp")
-            co = np.zeros(len(basis) * 3)
-            k.data.foreach_get("co", co)
-            D.append((co.reshape(-1, 3) - basis) * body.matrix_world.to_scale()[0])
-            body.shape_key_remove(k)
-            vars_.append(t)
-    rot = np.array(body.matrix_world)[:3, :3] / body.matrix_world.to_scale()[0]
-    D = np.array(D) @ rot.T
-    data = dict(V=cur, polys=polys, D=D, names=vars_, front=(FRONT_FIT["ok"], FRONT_FIT["tri"]), pic=pic)
+    data = dict(V=cur, polys=polys, front=(FRONT_FIT["ok"], FRONT_FIT["tri"]), pic=pic)
     if os.environ.get("HB_DEBUG"):
         import pickle
         pickle.dump(data, open(os.path.join(OUT, "side-debug.pkl"), "wb"))
     res = face_profile.solve(**data)
-    for t, v in res["values"].items():
-        TargetService.load_target(body, TargetService.target_full_path(t), weight=v, name="side-" + t)
+    move = res["move"]       # (every vertex: the eyes, teeth and lashes are placed by helpers near the skin)
+    key = body.shape_key_add(name="side-profile", from_mix=False)
+    co = np.zeros(len(cur) * 3)
+    key.data.foreach_get("co", co)
+    back = np.linalg.inv(np.array(body.matrix_world)[:3, :3])
+    key.data.foreach_set("co", co + (move @ back.T).ravel())
+    key.value = 1.0
     log(res["text"])
     return res
+
+
+OUTLINE = [152, 377, 400, 378, 379, 365, 397, 288, 361, 323, 454]     # chin to ear, one side ...
+OUTLINE_R = [152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234]     # ... and the other
+
+
+def jaw_edge(degs, mid, reach):
+    """Where the model's jaw ends as seen from the front: along rays from the mouth (degrees from
+    straight down, both sides alike), the first place the surface turns out of sight. mid: the
+    mouth's (x, z); reach: how far to look, per ray. Metres from mid, nan where there's no edge."""
+    cur = world_verts(body)
+    skin = np.zeros(len(cur), bool)
+    skin[body_only_vertices()] = True
+    near = skin & (np.abs(cur[:, 2] - mid[1]) < 0.16)
+    bvh = BVHTree.FromPolygons([Vector(c) for c in cur], [list(p.vertices) for p in body.data.polygons if all(near[i] for i in p.vertices)])
+    out = []
+    for a_, far in zip(np.radians(degs), reach):
+        found = []
+        for s_ in (-1, 1):
+            rs = np.arange(0.6 * far, 1.35 * far, 0.0007)
+            y = np.full(len(rs), np.nan)
+            for k, r in enumerate(rs):
+                hit = bvh.ray_cast(Vector((mid[0] + s_ * r * np.sin(a_), -5, mid[1] - r * np.cos(a_))), Vector((0, 1, 0)))
+                if hit[0] is not None:
+                    y[k] = hit[0].y
+            y = np.where(np.isnan(y), 9.0, y)
+            steep = (y[3:] - y[:-3]) / 0.0021 > 5               # (all but edge on, or a step back to the neck)
+            if steep.any():
+                found.append(rs[steep.argmax()])
+        out.append(np.mean(found) if found else np.nan)
+    return np.array(out)
+
+
+def fit_jaw(concept, rounds=2):
+    """Bring the jaw to the picture's outline as seen from the front. The landmark fit only matches the
+    oval the finder draws, and the model's flesh can stand well outside of that."""
+    lc = landmarks(concept).get(concept)
+    if not lc or not FRONT_FIT:
+        return
+    img = bpy.data.images.load(concept, check_existing=True)
+    C = np.array(lc[:468]) * img.size[:] * (1, -1)
+    ok, tri = list(FRONT_FIT["ok"]), FRONT_FIT["tri"]
+    hold = [i for i in (1, 2, 4, 5, 195, 197, 168, 6, 33, 133, 362, 263, 61, 291, 0, 17) if i in ok]
+    cur = world_verts(body)
+    M = np.array([(cur[tri[ok.index(i)][0]] * tri[ok.index(i)][1][:, None]).sum(0) for i in hold])[:, [0, 2]]
+    a0, b0 = C[hold].mean(0), M.mean(0)
+    U, D_, Vt = np.linalg.svd((M - b0).T @ (C[hold] - a0))
+    s = D_.sum() / ((C[hold] - a0) ** 2).sum()
+    T = (C - a0) @ (U @ Vt).T * s + b0
+    mid = np.array([0.0, T[[61, 291], 1].mean()])
+    pts = (np.abs(T[OUTLINE] - (T[[61, 291], 0].mean(), 0)) + np.abs(T[OUTLINE_R] - (T[[61, 291], 0].mean(), 0))) / 2     # both sides alike
+    pts[:, 1] = (T[OUTLINE, 1] + T[OUTLINE_R, 1]) / 2 - mid[1]
+    ang = np.degrees(np.arctan2(pts[:, 0], -pts[:, 1]))
+    degs = np.arange(0, 100, 4.0)
+    goal = np.interp(degs, ang, np.hypot(*pts.T))
+    key = body.shape_key_add(name="jaw-line", from_mix=False)
+    key.value = 1.0
+    back = np.linalg.inv(np.array(body.matrix_world)[:3, :3])
+    soft = np.zeros(len(cur), bool)
+    soft[body_only_vertices()] = True
+    off = []
+    for k in range(rounds + 1):
+        have = jaw_edge(degs, mid, goal)
+        if k == 0 and SIDE_FIT:      # how long the chin is, the side picture tells as well: halfway between the two
+            low = 0.5 * (1 - smoothstep(16, 40, degs))
+            goal = np.where(np.isnan(have), goal, goal + (have - goal) * low)
+        d = goal - have
+        off.append(np.nanmean(np.abs(d)))
+        if os.environ.get("HB_DEBUG"):
+            print("JAW", [(int(a_), round(g * 1000, 1), round(h * 1000, 1)) for a_, g, h in zip(degs, goal, have)])
+        if k == rounds:
+            break
+        seen = ~np.isnan(d)
+        d = np.interp(degs, degs[seen], np.clip(d[seen], -0.012, 0.0015))
+        d = np.convolve(np.pad(d, 2, "edge"), np.array([1, 2, 3, 2, 1]) / 9, "valid")
+        edge = np.interp(degs, degs[seen], have[seen])
+        cur = world_verts(body)
+        x, z = cur[:, 0] - mid[0], cur[:, 2] - mid[1]
+        r = np.hypot(x, z)
+        a_ = np.degrees(np.arctan2(np.abs(x), -z))
+        e = np.interp(a_, degs, edge)
+        # nothing at the mouth, all of it at the edge, and less and less behind it, down the neck
+        w = smoothstep(0.45, 1.0, r / np.maximum(e, 1e-6)) * (1 - smoothstep(1.15, 1.9, r / np.maximum(e, 1e-6)))
+        w *= 1 - smoothstep(72, 98, a_)                       # (up to the ear)
+        deep = cur[:, 1] - cur[soft & (np.abs(cur[:, 2] - mid[1]) < 0.03), 1].min()
+        w *= 1 - smoothstep(0.10, 0.15, deep)                 # (not the back of the neck)
+        move = np.zeros_like(cur)
+        g = np.interp(a_, degs, d) * w
+        move[:, 0], move[:, 2] = g * x / np.maximum(r, 1e-6), g * z / np.maximum(r, 1e-6)
+        co = np.zeros(len(cur) * 3)
+        key.data.foreach_get("co", co)
+        key.data.foreach_set("co", co + (move @ back.T).ravel())
+    log(f"jaw: its edge from the front {off[0] * 1000:.1f} -> {off[-1] * 1000:.1f} mm off the picture's")
+
+
+LIDS = {"R": ([33, 7, 163, 144, 145, 153, 154, 155, 133], [246, 161, 160, 159, 158, 157, 173]),     # lower, upper
+        "L": ([263, 249, 390, 373, 374, 380, 381, 382, 362], [466, 388, 387, 386, 385, 384, 398])}
+IRIS = 0.47        # the iris in MakeHuman's eye texture, across, as part of the eyeball's width
+EYE_FIT = {}       # what fit_eyes learned, for the blink: side -> height of the open eye (x, upper z, lower z)
+
+
+def fit_eyes(concept, rounds=3):
+    """Shape the eyes like the picture's: the lids' outline moved onto its landmarks, the eyeball
+    sized and placed by its iris. MakeHuman's sliders only get near (open too wide, irises too
+    large). Both eyes get the average of the two. The model is drawn, measured and moved a few times."""
+    rpath = os.path.join(OUT, f".{NAME}-eyes.png")
+    cx, cz, size = head_box()
+    lc = landmarks(concept).get(concept)
+    if not lc or len(lc) < 478:
+        log("eye shape skipped: no face found in the picture")
+        return
+    img = bpy.data.images.load(concept, check_existing=True)
+    C = np.array(lc) * img.size[:] * (1, -1)
+    groups = {g.name: g.index for g in body.vertex_groups}
+    member = {}
+    for v in body.data.vertices:
+        for g in v.groups:
+            if g.weight > 0.5:
+                member.setdefault(g.group, []).append(v.index)
+    of = lambda n: np.array(member.get(groups.get(n, -1), []), int)
+    balls = {"R": of("helper-r-eye"), "L": of("helper-l-eye")}
+    lashes = np.concatenate([of(f"helper-{s}-eyelashes-{k}") for s in "lr" for k in (1, 2)]).astype(int)
+    if any(len(b) < 8 for b in balls.values()):
+        log("eye shape skipped: the body has no eye helpers")
+        return
+    soft = np.zeros(len(body.data.vertices), bool)
+    soft[body_only_vertices()] = True
+    soft[lashes] = True
+    lids = LIDS["R"][0] + LIDS["R"][1] + LIDS["L"][0] + LIDS["L"][1]
+    irises = {"R": range(468, 473), "L": range(473, 478)}
+    # the rest of the face lines the two up: not the eyes, the brows (the model has none) or the jaw's outline
+    brows = {70, 63, 105, 66, 107, 55, 65, 52, 53, 46, 300, 293, 334, 296, 336, 285, 295, 282, 283, 276}
+    outline = {10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149,
+               150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109}
+    hold = [i for i in range(468) if i not in brows and i not in outline]
+    masks_ = [m for m in body.modifiers if m.type == "MASK"]
+    key = body.shape_key_add(name="eye-shape", from_mix=False)
+    key.value = 1.0
+    back = np.linalg.inv(np.array(body.matrix_world)[:3, :3])
+    says = []
+
+    def look():
+        HumanService.refit(body)
+        for m in masks_:
+            m.show_viewport = m.show_render = True
+        render(rpath, cx, cz, size, res=1024, only=[body, eyes_obj])
+        for m in masks_:
+            m.show_viewport = m.show_render = False
+        lr = landmarks(rpath).get(rpath)
+        os.remove(rpath)
+        return None if not lr else np.stack([cx + (np.array(lr)[:, 0] - 0.5) * size, cz - (np.array(lr)[:, 1] - 0.5) * size], 1)
+
+    def shape(P):      # what's compared: the eye's width, how open it is, the iris (in mm)
+        g = lambda a_, b_: np.hypot(*(P[a_] - P[b_])) * 1000
+        return [(g(33, 133) + g(263, 362)) / 2, (g(159, 145) + g(386, 374)) / 2, (g(469, 471) + g(474, 476)) / 2]
+
+    twin = dict(zip(LIDS["R"][0] + LIDS["R"][1], LIDS["L"][0] + LIDS["L"][1]))
+    twin.update({b: a_ for a_, b in twin.items()})
+    for k in range(rounds + 1):
+        M = look()
+        if M is None:
+            log("eye shape: the model's face wasn't found; left as it is")
+            break
+        a0, b0 = C[hold].mean(0), M[hold].mean(0)
+        U, D_, Vt = np.linalg.svd((M[hold] - b0).T @ (C[hold] - a0))
+        s = D_.sum() / ((C[hold] - a0) ** 2).sum()
+        T = (C - a0) @ (U @ Vt).T * s + b0
+        says.append(shape(M))
+        if k == 0:
+            goal = shape(T)
+        for side, (lo, up) in LIDS.items():
+            o = {"R": (145, 159), "L": (374, 386)}[side]
+            EYE_FIT[side] = (M[o[1], 0], M[o[1], 1], M[o[0], 1])
+        if k == rounds:
+            fill_sockets({"R": T[[55, 65, 52, 53, 46]], "L": T[[285, 295, 282, 283, 276]]})
+            break
+        d = np.zeros((468, 2))
+        for i in lids:
+            d[i] = T[i] - M[i]
+        d[lids] = [(d[i] + d[twin[i]] * (-1, 1)) / 2 for i in lids]          # (both sides alike)
+        for side in "RL":      # (along the lids the moves run evenly: no creases)
+            ring = LIDS[side][0] + LIDS[side][1][::-1]
+            for _ in range(2):
+                d[ring] = (np.roll(d[ring], 1, 0) + 2 * d[ring] + np.roll(d[ring], -1, 0)) / 4
+        d[lids] *= np.minimum(1, 0.004 / np.maximum(np.hypot(*d[lids].T), 1e-9))[:, None]
+        cur = world_verts(body)
+        width = lambda P, s_: np.hypot(*(P[irises[s_][1]] - P[irises[s_][3]]))
+        # (the finder takes any iris for an average one: the model's own is a known part of its ball)
+        if os.environ.get("HB_DEBUG"):
+            print("BALL", [np.ptp(cur[b], 0) for b in balls.values()])
+        have = IRIS * np.mean([np.ptp(cur[b][:, 0]) for b in balls.values()])
+        grow = np.clip((width(T, "R") + width(T, "L")) / 2 / have, 0.85, 1.15)
+        dc = {s_: T[irises[s_][0]] - M[irises[s_][0]] for s_ in "RL"}
+        dc = {"R": (dc["R"] + dc["L"] * (-1, 1)) / 2, "L": (dc["L"] + dc["R"] * (-1, 1)) / 2}
+        new = cur.copy()
+        for side, ball in balls.items():
+            c = (cur[ball].max(0) + cur[ball].min(0)) / 2
+            r = np.ptp(cur[ball][:, 0]) / 2
+            step = np.array([dc[side][0], 0, dc[side][1]])
+            step *= min(1, 0.003 / max(np.linalg.norm(step), 1e-9))
+            # (its front stays where it was, so a smaller ball doesn't sink into the head)
+            c2 = c + step + (0, -(1 - grow) * r, 0)
+            new[ball] = (cur[ball] - c) * grow + c2
+            pts = LIDS[side][0] + LIDS[side][1]
+            near = np.where(soft & (np.abs(cur[:, 0] - c[0]) < 0.04) & (np.abs(cur[:, 2] - c[2]) < 0.035)
+                            & (cur[:, 1] < c[1] + 0.6 * r))[0]
+            v = cur[near][:, [0, 2]]
+            gap = np.hypot(*(v[:, None] - M[pts][None]).transpose(2, 0, 1))
+            w = np.exp(-(gap / 0.004) ** 2) + 1e-12 / (gap + 1e-4) ** 2
+            move = (w[..., None] * d[pts][None]).sum(1) / w.sum(1)[:, None]
+            move *= (1 - smoothstep(0.003, 0.016, gap.min(1)))[:, None]
+            p = cur[near].copy()
+            p[:, [0, 2]] += move
+            # the lids go on lying on the ball
+            rho = np.linalg.norm(cur[near] - c, axis=1)
+            rho2 = rho + (grow - 1) * r
+            flat = ((p[:, [0, 2]] - c2[[0, 2]]) ** 2).sum(1)
+            onball = c2[1] - np.sqrt(np.maximum(rho2 ** 2 - flat, (0.3 * r) ** 2))
+            f = (1 - smoothstep(1.15, 1.5, rho / r)) * (cur[near][:, 1] < c[1] - 0.2 * r) * (1 - smoothstep(0.003, 0.016, gap.min(1)))
+            p[:, 1] += (onball - p[:, 1]) * f
+            new[near] = p
+            if k == rounds - 1 and len(lashes):      # the lower lashes: half as long (MakeHuman's stand out like bristles)
+                low = lashes[(np.abs(cur[lashes, 0] - c[0]) < 0.04) & (new[lashes, 2] < (M[pts, 1].min() + M[pts, 1].max()) / 2)]
+                real = np.array([i for i in near if i not in set(lashes)])
+                if len(low) and len(real):
+                    root = real[np.linalg.norm(new[low][:, None] - new[real][None], axis=2).argmin(1)]
+                    new[low] = new[root] + (new[low] - new[root]) * 0.5
+        co = np.zeros(len(cur) * 3)
+        key.data.foreach_get("co", co)
+        key.data.foreach_set("co", co + ((new - cur) @ back.T).ravel())
+    if len(says) > 1:
+        say = lambda t: f"{t[0]:.1f} wide, {t[1]:.1f} open, iris {t[2]:.1f}"
+        log(f"eyes shaped like the picture's (mm): {say(says[0])} -> {say(says[-1])}; the picture: {say(goal)}")
+
+
+def fill_sockets(brow):
+    """MakeHuman's eyes lie in hollows that shade grey from the brow to the lid; a full upper lid
+    runs almost straight from one to the other. brow: side -> its lower edge, (x, z) points."""
+    cur = world_verts(body)
+    skin = np.array(sorted(body_only_vertices()))
+    skin = skin[np.abs(cur[skin, 2] - EYE_FIT["R"][1]) < 0.06]
+    skin = skin[cur[skin, 1] < cur[skin, 1].min() + 0.09]
+    polys = [list(p.vertices) for p in body.data.polygons]
+    ok = set(skin)
+    bvh = BVHTree.FromPolygons([Vector(c) for c in cur], [p for p in polys if all(i in ok for i in p)])
+    def front(x, z):
+        hit = bvh.ray_cast(Vector((x, -5, z)), Vector((0, 1, 0)))
+        return hit[0].y if hit[0] is not None else None
+    move, most = np.zeros_like(cur), 0.0
+    for side, line in brow.items():
+        line = line[np.argsort(line[:, 0])]
+        x_, up, lo = EYE_FIT[side]
+        x0, x1 = line[:, 0].min() - 0.004, line[:, 0].max() + 0.004
+        for i in skin:
+            x, y, z = cur[i]
+            if not (x0 < x < x1 and up - 0.012 < z < up + 0.035):
+                continue
+            top = float(np.interp(x, line[:, 0], line[:, 1])) + 0.002
+            # the lid's edge over this x: highest in the eye's middle
+            low = up + 0.0015 - 0.35 * (up - lo) * min(1, abs(x - x_) / 0.016) ** 2
+            if not low < z < top:
+                continue
+            here, a_, b_ = front(x, z), front(x, low), front(x, top)
+            if None in (here, a_, b_) or abs(here - y) > 0.002:     # (only what's seen, not the folds behind)
+                continue
+            t = (z - low) / (top - low)
+            deep = y - (a_ + (b_ - a_) * t)
+            if deep > 0:
+                f = 0.75 * smoothstep(x0, x0 + 0.008, x) * smoothstep(-x1, -x1 + 0.008, -x)
+                move[i, 1] = -min(deep, 0.007) * f
+    # evenly, over the neighbours
+    nb = [[] for _ in range(len(cur))]
+    for e in body.data.edges:
+        a_, b_ = e.vertices
+        nb[a_].append(b_)
+        nb[b_].append(a_)
+    act = np.unique(np.concatenate([np.where(move[:, 1] < 0)[0]] + [nb[i] for i in np.where(move[:, 1] < 0)[0]]).astype(int)) \
+        if (move[:, 1] < 0).any() else np.array([], int)
+    act = np.array([i for i in act if i in ok], int)
+    for _ in range(3):
+        m2 = move.copy()
+        for i in act:
+            m2[i, 1] = 0.5 * move[i, 1] + 0.5 * np.mean([move[j, 1] for j in nb[i]])
+        move = m2
+    key = body.shape_key_add(name="full-lids", from_mix=False)
+    co = np.zeros(len(cur) * 3)
+    key.data.foreach_get("co", co)
+    back = np.linalg.inv(np.array(body.matrix_world)[:3, :3])
+    key.data.foreach_set("co", co + (move @ back.T).ravel())
+    key.value = 1.0
+    log(f"eye sockets filled under the brows by up to {-move[:, 1].min() * 1000:.1f} mm")
+
+
+def fit_blink():
+    """The blink closes the eye as it is now: MakeHuman's lids travel as far as its own eye is open."""
+    keys = body.data.shape_keys
+    if not EYE_FIT or not keys:
+        return
+    basis = np.zeros(len(body.data.vertices) * 3)
+    keys.reference_key.data.foreach_get("co", basis)
+    W = np.array(body.matrix_world)
+    B = basis.reshape(-1, 3) @ W[:3, :3].T + W[:3, 3]
+    skin = np.zeros(len(B), bool)
+    skin[body_only_vertices()] = True
+    for side, name in (("L", "eyeBlinkLeft"), ("R", "eyeBlinkRight")):
+        kb = keys.key_blocks.get(name)
+        if kb is None:
+            continue
+        x, up, lo = EYE_FIT[side]
+        co = np.zeros(len(basis))
+        kb.data.foreach_get("co", co)
+        d = (co - basis).reshape(-1, 3) @ W[:3, :3].T
+        mid = skin & (np.abs(B[:, 0] - x) < 0.004) & (np.abs(B[:, 2] - (up + lo) / 2) < 0.02)
+        down, rise = -d[mid, 2].min(), max(d[mid, 2].max(), 0)
+        if down < 0.002:
+            continue
+        k = float(np.clip((up - lo + 0.002) / (down + rise), 0.4, 1.4))
+        kb.data.foreach_set("co", basis + (co - basis) * k)
+        log(f"{name}: the eye is {(up - lo) * 1000:.1f} mm open, its lids travel {(down + rise) * 1000:.1f} mm: x{k:.2f}")
 
 
 def smoothstep(e0, e1, x):
@@ -640,13 +940,15 @@ def paint_face(concept):
     for s_ in body.material_slots:
         s_.material = flat
     try:
-        render(bpath, cx, cz, size, res=R, only=[body])
+        # (with the eyeballs: the empty sockets are red, and that would run into the skin around them)
+        render(bpath, cx, cz, size, res=R, only=[o for o in (body, eyes_obj) if o])
     finally:
         for s_, m in zip(body.material_slots, saved):
             s_.material = m
         bpy.data.materials.remove(flat)
     r = subprocess.run([VENV_PY, "-I", os.path.join(TOOLS, "face_warp.py"), concept, rpath, wpath,
                         "--strict", "--base", bpath]
+                       + (["--photo"] if concept == SPEC.get("front") else [])
                        + (["--skin", ",".join(str(int(v * 255)) for v in hexrgb(SPEC["skin_color"]))]
                           if SPEC.get("beard") and SPEC.get("skin_color") else [])
                        + (["--no-lower"] if (SPEC.get("beard") or {}).get("length") in ("short", "long") else []),
@@ -752,20 +1054,52 @@ def paint_face(concept):
     return skin_img, face_img
 
 
+def cornea():
+    """The faces of the eyes' clear outer shell (a see-through part of the texture)."""
+    img = find_image(eyes_obj.material_slots[0].material) if eyes_obj and eyes_obj.material_slots else None
+    if img is None or not eyes_obj.data.uv_layers:
+        return []
+    px = pixels(img)
+    uv = eyes_obj.data.uv_layers.active.data
+    drop = []
+    for p in eyes_obj.data.polygons:
+        u = sum(uv[i].uv[0] for i in p.loop_indices) / p.loop_total
+        v = sum(uv[i].uv[1] for i in p.loop_indices) / p.loop_total
+        x = min(px.shape[1] - 1, max(0, int(u * px.shape[1])))
+        y = min(px.shape[0] - 1, max(0, int(v * px.shape[0])))
+        if px[y, x, 3] < 0.5:
+            drop.append(p.index)
+    return drop if len(drop) < len(eyes_obj.data.polygons) else []
+
+
+# the shell can draw as a cover over the eyes: hidden, so the landmarks are found on real irises
+drop = cornea()
+if drop:
+    clear = set(drop)
+    seen_ = sorted({v for p in eyes_obj.data.polygons if p.index not in clear for v in p.vertices})
+    eyes_obj.vertex_groups.new(name="eye-seen").add(seen_, 1.0, "REPLACE")
+    m_ = eyes_obj.modifiers.new("cornea", "MASK")
+    m_.vertex_group = "eye-seen"
+
 face_values, SIDE_FIT = {}, None
 SKIN_IMG = FACE_IMG = None
 # the face is fitted to, and painted from, the face portrait when there is one
-concept = SPEC.get("face") if SPEC.get("face") and os.path.exists(SPEC["face"]) else SPEC.get("concept")
+# (or to a real photo from the front, the best there is)
+concept = next((SPEC[k] for k in ("front", "face") if SPEC.get(k) and os.path.exists(SPEC[k])), SPEC.get("concept"))
 if SPEC.get("fit_face", True) and not a.no_fit and concept and os.path.exists(concept):
     MASKS = masks = [(m, m.show_viewport, m.show_render) for m in body.modifiers if m.type == "MASK"]
     for m, _, _ in masks:
         m.show_viewport = m.show_render = False
-    for o in parts:   # hair, brows and lashes would hide the landmarks the fit needs
-        o.hide_render = True
+    for o in parts:   # hair, brows and lashes would hide the landmarks the fit needs (it does need the eyes)
+        o.hide_render = o is not eyes_obj
     try:
         face_values = fit_face(concept)
         if SPEC.get("side") and os.path.exists(SPEC["side"]):
             SIDE_FIT = fit_profile(SPEC["side"])
+        if FRONT_FIT and concept == SPEC.get("front"):
+            fit_jaw(concept)
+        if FRONT_FIT and eyes_obj and concept == SPEC.get("front"):     # (a drawn portrait's eyes aren't that exact)
+            fit_eyes(concept)
     finally:
         for m, v, r in masks:
             m.show_viewport, m.show_render = v, r
@@ -796,6 +1130,7 @@ for o in [body] + parts:
         TargetService.bake_targets(o)
 HumanService.refit(body)
 FaceService.load_targets(body, load_microsoft_visemes=False, load_meta_visemes=True, load_arkit_faceunits=True)
+fit_blink()
 FaceService.interpolate_targets(body)
 nkeys = len(body.data.shape_keys.key_blocks) - 1 if body.data.shape_keys else 0
 log(f"face shapes: {nkeys} (ARKit + visemes), carried onto "
@@ -1308,6 +1643,39 @@ def mend(bm, was_hair, face_id, lay, dcloth, trunk_z):
     log(f"outfit: {filled} holes under the hair mended")
 
 
+def hug(V, me, bvh, room=0.006):
+    """A strapless bodice pressed to the body, from the waist up: TRELLIS makes its cups a thick shell
+    that stands off the chest and ends in a step. What lies over the skin keeps its order but comes
+    closer, the most along its open edges."""
+    z_of = lambda b: (rig.matrix_world @ rig.data.bones[b].head_local).z
+    z0, z1 = z_of("Spine"), z_of("Spine1")
+    count = {}
+    for p in me.polygons:
+        for e in p.edge_keys:
+            count[e] = count.get(e, 0) + 1
+    rim = np.array(sorted({v for e, n in count.items() if n == 1 for v in e}), int)
+    rim = rim[V[rim, 2] > z1] if len(rim) else rim
+    ids = np.where(V[:, 2] > z0)[0]
+    move = np.zeros((len(ids), 3))
+    for k_, i in enumerate(ids):
+        loc, nrm, _, d = bvh.find_nearest(Vector(V[i]), 0.12)
+        if loc is None or (Vector(V[i]) - loc).dot(nrm) <= 0 or d <= room:
+            continue
+        b = np.sqrt(((V[rim] - V[i]) ** 2).sum(1).min()) if len(rim) else 1.0
+        keep = 0.12 + 0.33 * float(smoothstep(0.0, 0.05, b))
+        move[k_] = np.array((loc - Vector(V[i]))[:]) / d * (d - room) * (1 - keep)
+    P, out = V[ids], np.zeros_like(move)
+    for a_ in range(0, len(ids), 1000):       # neighbours, and layers lying together, move together
+        q_ = P[a_:a_ + 1000]
+        w = np.exp(-np.maximum((q_ ** 2).sum(1)[:, None] + (P ** 2).sum(1)[None] - 2 * q_ @ P.T, 0) / (2 * 0.008 ** 2))
+        out[a_:a_ + 1000] = w @ move / w.sum(1)[:, None]
+    out *= smoothstep(z0, z1, P[:, 2])[:, None]
+    V = V.copy()
+    V[ids] += out
+    log(f"outfit: the bodice pressed to the body, by up to {np.linalg.norm(out, axis=1).max() * 100:.1f} cm")
+    return V
+
+
 def close_sides(t_mesh, cur, bn, use, dcloth_spot):
     """A strapless bodice whose sides TRELLIS left out (long hair hung over them): its top edge
     is carried round under the arms, from the front to the back, with a piece cut from the
@@ -1340,7 +1708,7 @@ def close_sides(t_mesh, cur, bn, use, dcloth_spot):
     if np.isnan(top).any() or top.max() > pit - 0.02:
         return False       # straps, sleeves, or no top at all
     line = top.copy()
-    wide = np.zeros(NB, bool)
+    wide, depth = np.zeros(NB, bool), np.full(NB, 0.05)
     for sgn in (1, -1):
         at = lambda lo, hi: [(sgn * k_) % NB for k_ in range(int(lo / 5), int(hi / 5) + 1)]
         front, back = at(20, 50), at(140, 170)
@@ -1353,6 +1721,13 @@ def close_sides(t_mesh, cur, bn, use, dcloth_spot):
             j_ = (sgn * k_) % NB
             wide[j_] = k_ > k0 + 1      # (it starts behind the front piece)
             line[j_] = max(line[j_], top[i0] * (1 - f_) + top[i1] * f_)
+        for k_ in range(k0 - 5, k0 + 2):       # and a little way under it, just below its top: no gap beside it
+            j_ = (sgn * k_) % NB
+            wide[j_] = True
+            line[j_] = min(top[max(0, k_ - 1) * sgn % NB], top[j_], top[(k_ + 1) * sgn % NB]) - 0.008
+            if k_ > k0 - 3:                    # (the notch between the two is filled)
+                line[j_] = max(line[j_], top[i0] - 0.012)
+            depth[j_] = 0.09
     if (line - top).max() < 0.015:
         return False
     th = (np.arctan2(cur[:, 0], -(cur[:, 1] - cy)) % (2 * math.pi)) / (2 * math.pi) * NB
@@ -1360,7 +1735,7 @@ def close_sides(t_mesh, cur, bn, use, dcloth_spot):
     f_ = th - np.floor(th)
     lz = line[i_] * (1 - f_) + line[(i_ + 1) % NB] * f_
     lt = np.minimum(np.minimum(top[i_], top[(i_ + 1) % NB]), np.minimum(top[(i_ - 2) % NB], top[(i_ + 3) % NB]))
-    inb = chest & wide[i_] & (cur[:, 2] > lt - 0.05)
+    inb = chest & wide[i_] & (cur[:, 2] > lt - depth[i_])
     faces = [list(p.vertices) for p in body.data.polygons
              if all(inb[v] for v in p.vertices) and all(cur[v, 2] <= lz[v] + 0.022 for v in p.vertices)]
     if not faces:
@@ -1368,7 +1743,7 @@ def close_sides(t_mesh, cur, bn, use, dcloth_spot):
     ids = sorted({v for f in faces for v in f})
     pos = {v: k_ for k_, v in enumerate(ids)}
     P_ = cur[ids] + bn[ids] * 0.005
-    P_[:, 2] = np.minimum(P_[:, 2], np.maximum(lz[ids], lt[ids] - 0.05))     # cut straight along the line
+    P_[:, 2] = np.minimum(P_[:, 2], np.maximum(lz[ids], lt[ids] - depth[i_[ids]]))     # cut straight along the line
     nbr = {}       # its edge is a zigzag of whole faces: smooth it along itself
     cnt = {}
     for f in faces:
@@ -2221,8 +2596,12 @@ def fit_outfit(path):
     if feet_hidden:
         gi_ = {g.index for g in body.vertex_groups if g.name.endswith(("Foot", "ToeBase"))}
         hidden_f = np.array([sum(x.weight for x in v.groups if x.group in gi_) > 0.05 for v in body.data.vertices])
-    if on_shoulders:
+    cloth_z = V3[:, 2].max()
+    strapless = not sleeves and not on_shoulders and pit_z - 0.2 < cloth_z < pit_z + 0.05 and not (beard | hair_keep).any()
+    if on_shoulders or strapless:
         V3 = draw_in(V3, cur, bvh)
+    if strapless:
+        V3 = hug(V3, me, bvh)
     V3, pushed = let_out(V3, me, cur, skin_v & ~foot_v & ~hidden_f, bvh)
     if skirt and hem < hfl + 0.15 and not feet_hidden:   # a hem pooled on the floor lies over the feet, not under them
         sk = np.zeros(len(V3), np.int32)
@@ -2813,10 +3192,12 @@ def grow_hair():
     # the portrait: colours, and where the parting is (where the forehead reaches highest)
     img = lm = None
     part_x = 0.0
-    if concept and os.path.exists(concept):
-        found = landmarks(concept).get(concept)
+    # (the redrawn portrait has the hair of the concept; a photo from the front may show another day's)
+    portrait = SPEC["face"] if SPEC.get("face") and os.path.exists(SPEC["face"]) else concept
+    if portrait and os.path.exists(portrait):
+        found = landmarks(portrait).get(portrait)
         if found:
-            img = pixels(bpy.data.images.load(concept, check_existing=True))[::-1, :, :3].astype(float)
+            img = pixels(bpy.data.images.load(portrait, check_existing=True))[::-1, :, :3].astype(float)
             lm = np.array(found[:468]) * (img.shape[1], img.shape[0])
             part_x = human_hair.parting(img, lm) * np.ptp(cur[head & (np.abs(cur[:, 2] - eye[2]) < 0.02), 0]) * 0.9
     cols = human_hair.colours(img, lm, hexrgb(SPEC.get("hair_color"), (0.25, 0.17, 0.11)))
@@ -3269,27 +3650,18 @@ for img in bpy.data.images:
 log("materials: plain Principled, colours from the spec")
 
 # the eyes' clear cornea shell maps to a transparent part of the texture: remove those faces
-if eyes_obj and eyes_obj.material_slots and eyes_obj.data.uv_layers:
-    img = find_image(eyes_obj.material_slots[0].material)
-    if img is not None:
-        px = pixels(img)
-        uv = eyes_obj.data.uv_layers.active.data
-        drop = []
-        for p in eyes_obj.data.polygons:
-            u = sum(uv[i].uv[0] for i in p.loop_indices) / p.loop_total
-            v = sum(uv[i].uv[1] for i in p.loop_indices) / p.loop_total
-            x = min(px.shape[1] - 1, max(0, int(u * px.shape[1])))
-            y = min(px.shape[0] - 1, max(0, int(v * px.shape[0])))
-            if px[y, x, 3] < 0.5:
-                drop.append(p.index)
-        if drop and len(drop) < len(eyes_obj.data.polygons):
-            bm = bmesh.new()
-            bm.from_mesh(eyes_obj.data)
-            bm.faces.ensure_lookup_table()
-            bmesh.ops.delete(bm, geom=[bm.faces[i] for i in drop], context="FACES")
-            bm.to_mesh(eyes_obj.data)
-            bm.free()
-            log(f"eyes: removed the {len(drop)}-face cornea shell")
+drop = cornea()
+if drop:
+    m_ = eyes_obj.modifiers.get("cornea")
+    if m_:
+        eyes_obj.modifiers.remove(m_)
+    bm = bmesh.new()
+    bm.from_mesh(eyes_obj.data)
+    bm.faces.ensure_lookup_table()
+    bmesh.ops.delete(bm, geom=[bm.faces[i] for i in drop], context="FACES")
+    bm.to_mesh(eyes_obj.data)
+    bm.free()
+    log(f"eyes: removed the {len(drop)}-face cornea shell")
 
 # ------------------------------------------------------------------ 6. remove what the masks hide
 for o in [body] + parts:

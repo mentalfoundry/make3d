@@ -220,7 +220,9 @@ def sample_colours(path):
                 continue
             yy, xx = np.mgrid[int(cy - r):int(cy + r) + 1, int(cx - r):int(cx + r) + 1]
             d = np.hypot(xx - cx, yy - cy) / r
-            ok = (d > 0.45) & (d < 0.9) & (yy >= 0) & (yy < H) & (xx >= 0) & (xx < W)
+            # (beside and below the pupil: above it are the lid, its shadow and the lashes)
+            ok = (d > 0.45) & (d < 0.85) & (yy > cy - 0.1 * r) & (yy < cy + 0.7 * r)
+            ok &= (yy >= 0) & (yy < H) & (xx >= 0) & (xx < W)
             px = img[yy[ok], xx[ok]]
             if len(px):
                 lum = px.mean(1)
@@ -321,6 +323,65 @@ def face_portrait(path, out, seed=7, glasses=False, species=None, read=None):
     finally:
         os.remove(tmp)
     return None
+
+
+def front_photo(path, out, tone=None):
+    """A real photo of the face from the front, made ready to fit to and paint from: level, cropped
+    to the head and enlarged. Not redrawn: Flux gives a person other brows, eyes and age. tone: the
+    skin colour to bring it to (a flash or a sunset tints the skin, the lips and the eyes alike). Returns
+    {"front": out, "eyes_color": ..., "eyes": ...}; raises ValueError when it won't do."""
+    import cv2
+    import numpy as np
+    from face_warp import landmarks
+    from PIL import Image, ImageOps
+    img = cv2.cvtColor(np.array(ImageOps.exif_transpose(Image.open(path)).convert("RGB")), cv2.COLOR_RGB2BGR)
+    tmp = out + ".tmp.png"
+    cv2.imwrite(tmp, img)
+    try:
+        lm = landmarks(tmp)
+        if not lm:
+            raise ValueError("no face found in the front photo")
+        P = np.array(lm) * (img.shape[1], img.shape[0])
+        a, b = (P[33] + P[133]) / 2, (P[263] + P[362]) / 2
+        apart = float(np.hypot(*(b - a)))
+        if apart < 60:
+            raise ValueError(f"the face in the front photo is too small ({apart:.0f} pixels between the eyes; 100 or more is good)")
+        l, r = np.hypot(*(P[1] - P[234])), np.hypot(*(P[1] - P[454]))
+        if abs(l - r) / (l + r) > 0.22:
+            raise ValueError("the face in the front photo is turned to the side: use one that looks at the camera")
+        k = max(1.0, 420 / apart)                       # (between the eyes: what the face texture has)
+        M = cv2.getRotationMatrix2D(tuple(map(float, P[1])), float(np.degrees(np.arctan2(b[1] - a[1], b[0] - a[0]))), k)
+        size = int(3.6 * apart * k)
+        M[:, 2] += size / 2 - P[1]
+        img = cv2.warpAffine(img, M, (size, size), flags=cv2.INTER_CUBIC if k > 1 else cv2.INTER_AREA,
+                             borderMode=cv2.BORDER_REPLICATE)
+        if k > 1.5:                                     # the squares of a small JPEG, smoothed; edges stay
+            img = cv2.bilateralFilter(img, 0, 9, 1.2 * k)
+        cv2.imwrite(out, img)
+        skin, iris, _ = sample_colours(out)
+        if tone is not None and skin:
+            from face_warp import lin, srgb8
+            gain = np.clip(lin(np.array(tone) * 255) / np.maximum(lin(np.array(skin) * 255), 1e-3), 0.6, 1.6)
+            cv2.imwrite(out, srgb8(lin(img) * gain[::-1]).round().astype(np.uint8))
+            iris = sample_colours(out)[1]
+        # against the white of the eye, which the light tints as well
+        P = np.array(landmarks(out)) * size
+        seen, whites = cv2.imread(out)[..., ::-1] / 255.0, []
+        for c, edge, corners in ((468, 469, (33, 133)), (473, 474, (263, 362))):
+            r = np.hypot(*(P[edge] - P[c]))
+            for q in corners:
+                x, y = P[c] + (P[q] - P[c]) * (0.5 + 0.55 * r / max(np.hypot(*(P[q] - P[c])), 1))
+                j = max(2, int(r * 0.12))
+                whites.append(np.median(seen[int(y) - j:int(y) + j + 1, int(x) - j:int(x) + j + 1].reshape(-1, 3), 0))
+        white = max(whites, key=lambda v: v.mean())
+        if iris and white.mean() > 0.45:
+            iris = tuple(np.clip(np.array(iris) * np.clip(white.mean() / white, 0.75, 1.35), 0, 1))
+    finally:
+        os.remove(tmp)
+    res = {"front": os.path.abspath(out)}
+    if iris and sum(iris) / 3 <= 0.62:
+        res.update(eyes_color=rgbhex(iris), eyes=eyes_asset(iris))
+    return res
 
 
 def read_picture(path, desc=None):
@@ -430,7 +491,21 @@ def main():
     ap.add_argument("--desc", help="what the character is, to help the vision model")
     ap.add_argument("--face", help="where to write the face portrait (default: OUT's folder/face.png)")
     ap.add_argument("--no-face", action="store_true", help="fit and paint from the concept's own face")
+    ap.add_argument("--front", action="store_true",
+                    help="CONCEPT is a real photo of the face from the front: add it to the spec OUT that's there")
     a = ap.parse_args()
+    if a.front:
+        with open(a.out) as f:
+            spec = json.load(f)
+        try:
+            spec.update(front_photo(a.concept, os.path.join(os.path.dirname(os.path.abspath(a.out)), "front.png"),
+                                    hexrgb(spec.get("skin_color"), None)))
+        except (ValueError, OSError) as e:
+            sys.exit(str(e))
+        with open(a.out, "w") as f:
+            json.dump(spec, f, indent=2)
+        print(f"front photo: the face is fitted to it and painted from it; eyes {spec['eyes_color']}")
+        return
     face = False if a.no_face else (a.face or os.path.join(os.path.dirname(os.path.abspath(a.out)), "face.png"))
     spec = make_spec(a.concept, a.desc, face)
     with open(a.out, "w") as f:
