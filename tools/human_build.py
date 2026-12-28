@@ -2640,6 +2640,8 @@ def hang_hair(hair):
     bvh = BVHTree.FromPolygons([Vector(c) for c in P], polys)
     # out over the clothes: straight back (or forward, for what hangs in front), by height and
     # width, the same for every layer of hair. (Not sideways: that gives it square shoulders.)
+    # Grown hair behind the back closes up instead: only its inner strands need to move, and all of
+    # it together would stand out as a hump behind the shoulders.
     dy = V[:, 1] - mid(V[:, 2])[:, 1]
     front = np.clip(0.5 - dy / 0.06, 0, 1)
     DX, DZ = 0.02, 0.02
@@ -2673,6 +2675,16 @@ def hang_hair(hair):
             need = (shift(need, 1, 0) + 2 * need + shift(need, -1, 0)) / 4
         p_ = ((need[z0, x0] * (1 - kx) + need[z0, x0 + 1] * kx) * (1 - kz)
               + (need[z0 + 1, x0] * (1 - kx) + need[z0 + 1, x0 + 1] * kx) * kz)
+        if grown and s_ > 0:
+            deep = np.where(inner < 9, inner, np.nan)
+            deep = np.where(np.isnan(deep), np.nanmax(deep), deep)
+            deep = np.minimum.reduce([deep, shift(deep, 0, 1), shift(deep, 0, -1), shift(deep, 1, 0), shift(deep, -1, 0)])
+            for _ in range(2):
+                deep = (shift(deep, 0, 1) + 2 * deep + shift(deep, 0, -1)) / 4
+                deep = (shift(deep, 1, 0) + 2 * deep + shift(deep, -1, 0)) / 4
+            in_ = ((deep[z0, x0] * (1 - kx) + deep[z0, x0 + 1] * kx) * (1 - kz)
+                   + (deep[z0 + 1, x0] * (1 - kx) + deep[z0 + 1, x0 + 1] * kx) * kz)
+            p_ *= 1 - np.clip((V[:, 1] - in_) / (p_ + 0.015), 0, 1)
         p_ *= np.clip((neck + 0.05 - V[:, 2]) / 0.08, 0, 1) * (front if s_ < 0 else 1 - front)
         D[:, 1] += s_ * p_
         push = np.maximum(push, p_)

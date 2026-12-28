@@ -68,12 +68,14 @@ def srgb8(c):
     return np.where(c <= 0.0031308, c * 12.92, 1.055 * c ** (1 / 2.4) - 0.055) * 255
 
 
-def composite(cv2, np, out, alpha, inner, base, face_w, skin=None):
+def composite(cv2, np, out, alpha, inner, base, face_w, skin=None, hair=None):
     """The finished face texture: the base skin, shifted to the face's tone, with the warped face
     over it. Away from the eyes, brows, nose and lips the face's low-frequency colour is replaced
     by the skin's, so shading or tone differences fade out instead of ending at an edge.
     Returns (BGRA uint8, {"skin_ratio": [r, g, b]}): the linear-light tone shift (RGB order) to
     apply to the rest of the body's skin too."""
+    # (hair: where hair hangs over the face, not painted; the tone is measured before it goes, as
+    # a beard and a fringe together can leave too little of the cheeks)
     base = base.astype(np.float32)
     core = (alpha > 0.6) & (inner < 0.5)
     if core.sum() < 200:
@@ -81,6 +83,8 @@ def composite(cv2, np, out, alpha, inner, base, face_w, skin=None):
     target = lin(np.array(skin, np.float32)) if skin is not None else np.median(lin(out[core]), 0)
     ratio = target / np.maximum(np.median(lin(base[core]), 0), 1e-4)   # BGR
     base = srgb8(lin(base) * ratio)
+    if hair is not None:
+        alpha = alpha * (1 - hair)
     sigma = face_w * 0.06
     diff = (out - base) * alpha[..., None]
     lowd = cv2.GaussianBlur(diff, (0, 0), sigma) / np.maximum(cv2.GaussianBlur(alpha, (0, 0), sigma), 1e-3)[..., None]
@@ -182,6 +186,35 @@ def mend_brows(cv2, np, out, pd):
             img[n > 0] = (s[n > 0] / n[n > 0])
         found = True
     return (hair, tail) if found else None
+
+
+def hair_over_face(cv2, np, out, pd, cover, face_w):
+    """0-1, where hair hangs over the edge of the face in the portrait, with the shadow it throws on
+    the skin beside it: darker or yellower than the skin, and running in from the face's outline
+    (so not the shading of the nose, or the lashes and brows)."""
+    lab = cv2.cvtColor(np.clip(out, 0, 255).astype(np.uint8), cv2.COLOR_BGR2LAB).astype(np.float32) - (0, 128, 128)
+    lab = cv2.GaussianBlur(lab, (0, 0), face_w * 0.006)
+    plain = np.concatenate([lab[int(y) - 9:int(y) + 10, int(x) - 9:int(x) + 10].reshape(-1, 3) for x, y in pd[[50, 280, 151]]])
+    skin = np.median(plain, 0)
+    odd = (lab[..., 0] < 0.78 * skin[0]) | (lab[..., 2] - lab[..., 1] > skin[2] - skin[1] + 14)
+    solid = np.zeros(out.shape[:2], np.uint8)
+    cv2.fillPoly(solid, [np.round(pd[FACE_OVAL]).astype(np.int32)], 1)
+    own = np.zeros_like(solid)                       # the features are dark themselves, or shade themselves
+    nose = [i for i in PARTS[4] if i not in (168, 6, 197)]       # (not its bridge, where glasses sit)
+    for part, w, h in zip(PARTS[:4] + [nose, PARTS[5]], (0.07, 0.07, 0.02, 0.02, 0.06, 0.04), (0.15, 0.15, 0.02, 0.02, 0.06, 0.04)):      # (eyes: with the lashes)
+        one = cv2.fillPoly(np.zeros_like(own), [cv2.convexHull(np.round(pd[part]).astype(np.int32))], 1)
+        own |= cv2.dilate(one, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int(face_w * w) | 1, int(face_w * h) | 1)))
+    n, comp = cv2.connectedComponents((odd & (solid > 0) & (own == 0) & (cover > 0.5)).astype(np.uint8))
+    k = max(3, int(face_w * 0.05)) | 1
+    rim = (cv2.erode(solid, np.ones((k, k), np.uint8)) == 0) & (solid > 0)
+    yy = np.arange(out.shape[0])[:, None]
+    rim &= yy < pd[[61, 291], 1].mean()              # (below the mouth it is the jaw's own shading)
+    ids = np.unique(comp[rim])
+    hair = np.isin(comp, ids[ids > 0]).astype(np.uint8)
+    r = max(3, int(face_w * 0.07)) | 1
+    hair = cv2.dilate(hair, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (r, r))).astype(np.float32)
+    own = cv2.GaussianBlur(own.astype(np.float32), (0, 0), face_w * 0.01)
+    return np.clip(cv2.GaussianBlur(hair, (0, 0), face_w * 0.012) * (1 - own), 0, 1)
 
 
 def main():
@@ -286,6 +319,7 @@ def main():
     if a.strict:   # a wide, soft edge: no line where the painting stops
         alike = cv2.GaussianBlur(alike, (0, 0), face_w * 0.025)
     alpha *= np.maximum(inner, alike)
+    hair = hair_over_face(cv2, np, out, pd, cover, face_w) if a.strict else None
     mend = mend_brows(cv2, np, out, pd) if a.strict and a.base else None
     if mend:
         alpha *= 1 - mend[0]
@@ -296,11 +330,13 @@ def main():
             yy = np.arange(H, dtype=np.float32)[:, None]
             alpha *= np.clip(1 - (yy - yb) / (0.06 * face_w), 0, 1)
         skin = [float(v) for v in a.skin.split(",")][::-1] if a.skin else None   # -> BGR
-        rgba, extra = composite(cv2, np, out, alpha, inner, cv2.imread(a.base, cv2.IMREAD_COLOR), face_w, skin)
+        rgba, extra = composite(cv2, np, out, alpha, inner, cv2.imread(a.base, cv2.IMREAD_COLOR), face_w, skin, hair)
         if mend:
             rgba[..., :3] = np.clip(rgba[..., :3] * mend[1][..., None], 0, 255).astype(np.uint8)
             extra["brows_mended"] = True
     else:
+        if hair is not None:
+            alpha *= 1 - hair
         rgba = np.dstack([np.clip(out, 0, 255).astype(np.uint8), (alpha * 255).astype(np.uint8)])
     cv2.imwrite(a.out, rgba)
     if a.json:

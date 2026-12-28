@@ -246,6 +246,12 @@ def grow(V, polys, skin_polys, scalp_mask, normals, eye, ear_y, chin, top, axis,
             p[0] = s * max(s * p[0], 0.05 * smooth(chin, chin - 0.07, p[2]) + 0.03)
         return p
 
+    def back_at(x, z):
+        """How far back the body and clothes reach, here and a little below (None: nothing there)."""
+        hits = [solid.ray_cast(Vector((x, 1.0, z - dz)), Vector((0, -1, 0)), 1.2)[0] for dz in (0.0, 0.03, 0.06)]
+        ys = [h.y for h in hits if h is not None]
+        return max(ys) if ys else None
+
     def trace(r, off, len_scale):
         here = part * (1 - smooth(crown, crown + 0.05, r[1]))        # the parting ends at the crown
         side = 1.0 if r[0] >= here else -1.0
@@ -265,7 +271,10 @@ def grow(V, polys, skin_polys, scalp_mask, normals, eye, ear_y, chin, top, axis,
                 want = want - n * (want @ n)
             if p[2] < chin + 0.03:        # round the shoulder, to its side
                 ax = axis(p[2])
-                goal = ax[1] + (-0.11 if fr else 0.09)
+                goal = ax[1] - 0.11
+                if not fr:                    # close behind the back, or straight down where it curves away
+                    goal = back_at(np.clip(p[0], -0.12, 0.12), p[2])
+                    goal = p[1] if goal is None else max(goal + off, min(p[1], goal + off + 0.02))
                 by = 1.0 if fr else float(smooth(0.05, 0.10, abs(p[0])))      # (down the middle of the back it just hangs)
                 want[1] += np.clip((goal - p[1]) / 0.05, -1, 1) * 0.8 * by
                 lim = 0.115 if fr else 0.10
@@ -349,7 +358,7 @@ def grow(V, polys, skin_polys, scalp_mask, normals, eye, ear_y, chin, top, axis,
         B = np.cross(T, N)
         a = amp * smooth(eye[2] + 0.01, chin - 0.06, P[:, 2]) * rng.uniform(0.75, 1.25)
         w_ = 2 * math.pi * s / (wavelen * rng.uniform(0.94, 1.06)) + phase[i]
-        P = P + B * (a * np.sin(w_))[:, None] + N * (a * 0.6 * (1 + np.cos(w_)))[:, None]
+        P = P + B * (a * np.sin(w_))[:, None] + N * (a * (0.6 if fr else 0.25) * (1 + np.cos(w_)))[:, None]
         for j in range(1, k):
             P[j] = clear(face_guard(P[j], side, soft), 0.002 + (off - 0.002) * smooth(0.0, 0.12, s[j]))[0]
         for _ in range(3):
